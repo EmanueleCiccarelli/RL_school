@@ -91,17 +91,18 @@ env = gym.make(play2learn_hillclimb.ENV_ID, render_mode=None)
 wrapped_env = HillClimbRewardWrapper(env)
 obs, info = wrapped_env.reset(seed=42)
 
-print("Stato iniziale (vettore 8D):")
-print(f" • Distanza x:     {obs[0]:.2f} m")
-print(f" • Quota y:        {obs[1]:.2f} m")
-print(f" • Velocità vx:    {obs[2]:.2f} m/s")
-print(f" • Assetto angolo: {obs[4]:.2f} rad")
-print(f" • Contatto ruote: Posteriore={obs[6]}, Anteriore={obs[7]}")
+print("Stato iniziale (vettore 7D):")
+print(f" • Distanza x:          {obs[0]:.2f} m")
+print(f" • Quota y:             {obs[1]:.2f} m")
+print(f" • Assetto angolo:      {obs[2]:.2f} rad")
+print(f" • Vel. ruota post.:    {obs[3]:.2f} rad/s")
+print(f" • Vel. ruota ant.:     {obs[4]:.2f} rad/s")
+print(f" • Contatto ruote:      Posteriore={obs[5]}, Anteriore={obs[6]}")
 
 # Esegui 10 passi di prova
 for step in range(10):
     obs, r, term, trunc, info = wrapped_env.step(1)
-print(f"\\nDopo 10 passi di gas: distanza={obs[0]:.2f}m, inclinazione={obs[4]:.2f}rad")
+print(f"\\nDopo 10 passi di gas: distanza={obs[0]:.2f}m, inclinazione={obs[2]:.2f}rad")
 wrapped_env.close()"""
     )
 
@@ -111,7 +112,7 @@ wrapped_env.close()"""
 Ecco il cuore del laboratorio! Nella funzione `custom_reward` stabilisci i premi e le penalità matematiche che guideranno l'apprendimento dell'agente.
 
 ### 💡 Consigli di Guida per il Reward Shaping:
-1. **Premia la velocità orizzontale positiva (`vx > 0`)**: il veicolo deve avanzare con decisione.
+1. **Premia la velocità delle ruote in avanti (`r_spd > 0`, `f_spd > 0`)**: il veicolo deve avanzare con decisione.
 2. **Premia la distanza progressiva (`dist_x`)**: incentiva il superamento continuo delle creste.
 3. **Penalizza l'inclinazione eccessiva (`abs(angle) > 0.4`)**: se il muso punta troppo verso l'alto, la vettura rischia di ribaltarsi all'indietro.
 4. **Premia il traguardo (`is_success`)**: assegna un bonus cospicuo (+100 o +200) quando la vettura supera gli 800 metri.
@@ -124,34 +125,28 @@ Ecco il cuore del laboratorio! Nella funzione `custom_reward` stabilisci i premi
     \"\"\"
     Progetta qui la tua funzione matematica di Reward!
 
-    SENSORI FISICI (obs):
-      dist_x, quota_y     -> Distanza orizzontale (m, target >= 800) e quota
-      vx, vy              -> Velocità orizzontale e verticale (m/s)
-      angle, ang_vel      -> Inclinazione telaio (rad) e velocità angolare
+    SENSORI FISICI (obs - 7 valori):
+      dist_x, quota_y     -> Distanza orizzontale (m, target >= 800) e quota (m)
+      angle               -> Inclinazione telaio (rad, [-pi, +pi], 0 = orizzontale)
+      r_spd, f_spd        -> Velocità ruota posteriore e anteriore (rad/s, > 0 avanti)
       rear_on, front_on   -> Contatto ruote col suolo (1.0 = appoggiata, 0.0 = aria)
 
     AZIONE SCELTA (action):
       0 = Folle / Spento | 1 = Acceleratore (Gas) | 2 = Freno / Retromarcia
     \"\"\"
-    dist_x = obs[0]
-    quota_y = obs[1]
-    vx = obs[2]
-    vy = obs[3]
-    angle = obs[4]
-    ang_vel = obs[5]
-    rear_on = obs[6]
-    front_on = obs[7]
+    dist_x, quota_y, angle, r_spd, f_spd, rear_on, front_on = obs
+    avg_spd = 0.5 * (r_spd + f_spd)
 
     reward = 0.0
 
     # 1. Trazione e avanzamento in avanti
-    if vx > 0:
-        reward += vx * 1.5
+    if avg_spd > 0:
+        reward += min(avg_spd, 30.0) * 0.1
     else:
-        reward -= 1.0
+        reward -= 0.5
 
     # 2. Premio per la distanza percorsa
-    reward += dist_x * 0.05
+    reward += dist_x * 0.01
 
     # 3. Controllo dell'assetto per prevenire impennate e ribaltamenti
     if abs(angle) > 0.4:
@@ -159,8 +154,10 @@ Ecco il cuore del laboratorio! Nella funzione `custom_reward` stabilisci i premi
 
     # 4. Esiti terminali
     if is_success:
-        reward += 100.0
+        reward += 150.0
     elif is_crashed:
+        reward -= 100.0
+    elif is_timeout:
         reward -= 50.0
 
     return float(reward)"""
@@ -268,7 +265,7 @@ play2learn_hillclimb.mostra_cronologia()"""
     add_code(
         """# @title 📊 Generatore di Report da Timestamp { run: "auto" }
 # Inserisci il timestamp (o parte del nome della cartella) della run da recuperare
-timestamp_run = "run_hillclimb"  # @param {type:"string"}
+timestamp_run = "latest"  # @param {type:"string"}
 
 try:
     report_paths = play2learn_hillclimb.genera_report_da_timestamp(timestamp_run)

@@ -15,6 +15,49 @@ from typing import Any
 from play2learn_core.storage import atomic_write_json, unique_dir
 
 
+class LoadedFavorite:
+    """Contenitore ibrido (tupla + dict + attributi) per i preferiti ricaricati."""
+
+    def __init__(self, model: Any, metadata: dict[str, Any], dir_path: Path, entry: dict[str, Any]):
+        self.model = model
+        self.metadata = metadata
+        self.dir_path = Path(dir_path)
+        self.entry = entry
+
+    def __iter__(self):
+        return iter((self.model, self.metadata))
+
+    def __len__(self) -> int:
+        return 2
+
+    def __getitem__(self, item: str | int) -> Any:
+        if isinstance(item, int):
+            if item == 0:
+                return self.model
+            if item == 1:
+                return self.metadata
+            raise IndexError(f"LoadedFavorite index out of range: {item}")
+        if item == "model":
+            return self.model
+        if item == "metadata":
+            return self.metadata
+        if item == "dir_path":
+            return self.dir_path
+        if item == "entry":
+            return self.entry
+        if item in self.metadata:
+            return self.metadata[item]
+        if item in self.entry:
+            return self.entry[item]
+        raise KeyError(item)
+
+    def get(self, item: str, default: Any = None) -> Any:
+        try:
+            return self[item]
+        except KeyError:
+            return default
+
+
 class BaseFavoritesManager:
     """Gestore degli esperimenti salvati tra i preferiti."""
 
@@ -79,6 +122,15 @@ class BaseFavoritesManager:
             except Exception:
                 pass
 
+        raw_mission = meta.get("mission", "Missione")
+        if isinstance(raw_mission, dict):
+            mission_title = raw_mission.get("title", raw_mission.get("key", "Missione"))
+        else:
+            mission_title = str(raw_mission) if raw_mission else "Missione"
+
+        eval_metrics = meta.get("eval_metrics", {})
+        succ_rate = eval_metrics.get("eval_success_rate", eval_metrics.get("success_rate", 0.0))
+
         fav_entry = {
             "id": new_id,
             "dir_name": dest_dir.name,
@@ -86,10 +138,10 @@ class BaseFavoritesManager:
             "timestamp": timestamp,
             "note": note,
             "tag": tag,
-            "mission": meta.get("mission", {}).get("title", "Missione"),
-            "success_rate": meta.get("eval_metrics", {}).get("eval_success_rate", 0.0),
-            "mean_reward": meta.get("eval_metrics", {}).get("mean_reward", 0.0),
-            "max_distance": meta.get("eval_metrics", {}).get("max_distance", 0.0),
+            "mission": mission_title,
+            "success_rate": succ_rate,
+            "mean_reward": eval_metrics.get("mean_reward", 0.0),
+            "max_distance": eval_metrics.get("max_distance", 0.0),
         }
 
         entries.append(fav_entry)

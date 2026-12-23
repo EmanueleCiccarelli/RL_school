@@ -192,6 +192,8 @@ def plot_training_results(
         .replace("📍", "")
         .replace("📐", "")
         .replace("⚙️", "")
+        .replace("🔥", "")
+        .replace("🪂", "")
         .replace("💡", "-> ")
         .replace("💥", "*")
         .replace("🎯", "[OK]")
@@ -303,7 +305,7 @@ def display_notebook_summary(
                     f'<div style="display:flex; flex-wrap:wrap; justify-content:center;">{"".join(cards)}</div>'
                     f'</div>'
                 )
-        else:
+        elif succ_list:
             sections.append(
                 f'<div style="margin-top: 14px; background: #f1f8e9; padding: 12px 16px; border-radius: 8px; border-left: 4px solid #4caf50;">'
                 f'<strong style="color: #2e7d32;">🛡️ Nessun fallimento registrato nelle prove:</strong> '

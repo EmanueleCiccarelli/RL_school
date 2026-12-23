@@ -73,7 +73,11 @@ def pulisci_runs(runs_dir: Path) -> None:
     (fav_dir / "index.json").write_text("[]\n", encoding="utf-8")
     (fav_dir / "videos").mkdir(parents=True, exist_ok=True)
 
-    print(f"✅ Cartella runs/ ripristinata allo stato iniziale (svuotata e pronta per nuove run)")
+    succ_dir = runs_dir / "successi"
+    succ_dir.mkdir(parents=True, exist_ok=True)
+    (succ_dir / "index.json").write_text("[]\n", encoding="utf-8")
+
+    print(f"✅ Cartella {runs_dir} ripristinata allo stato iniziale (svuotata e pronta per nuove run)")
 
 
 def pulisci_cache(root_dir: Path) -> None:
@@ -147,8 +151,12 @@ def reset_laboratorio(chiedi_conferma: bool = False) -> None:
             print("❌ Operazione annullata.")
             return
 
-    # 1. Pulizia cartella runs specifica di Hill Climb
+    # 1. Pulizia cartella runs specifica di Hill Climb (ed eventuale legacy root/runs/)
     pulisci_runs(root_dir / "play2learn_hillclimb" / "runs")
+    legacy_runs = root_dir / "runs"
+    if legacy_runs.exists() and legacy_runs.is_dir():
+        shutil.rmtree(legacy_runs, ignore_errors=True)
+        print(f"✅ Cartella legacy '{legacy_runs}' rimossa.")
 
     # 2. Pulizia notebook (sia versione Colab che versione Locale)
     pulisci_notebook(root_dir / "laboratorio_hill_climb.ipynb")

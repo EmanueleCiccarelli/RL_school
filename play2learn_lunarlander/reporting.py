@@ -27,11 +27,13 @@ from play2learn_lunarlander.storage import (
     atomic_write_text,
     atomic_write_json,
 )
+from play2learn_lunarlander.config import FUEL_MAIN_ENGINE, FUEL_SIDE_ENGINE
 from play2learn_lunarlander.environment import classify_lunar_lander_outcome
 from play2learn_core.evaluator import (
     make_fast_predictor,
     create_split_screen_comparison_mp4,
 )
+from play2learn_core.favorites import LoadedFavorite
 
 
 def _serialize_eval_metrics(stats: dict[str, Any]) -> dict[str, Any]:
@@ -126,7 +128,12 @@ def _genera_pdf_fast_fpdf2(
         rows = [
             ["Tasso Allunaggio", f"{succ_rate:.1f}%", ">= 80.0%", "OK" if succ_rate >= 80 else "IN CORSO"],
             ["Prove Valutazione", f"{succ_cnt} ok / {fail_cnt} fail", "Campione misto", "CAMPIONATO"],
-            ["Carburante Medio Voli Riusciti", f"{fuel_succ:.1f} un.", "< 60.0 un.", "OTTIMO" if fuel_succ <= 60 else "STANDARD"],
+            [
+                "Carburante Medio Voli Riusciti",
+                f"{fuel_succ:.1f} un." if succ_cnt > 0 else "N/A (0 ok)",
+                "< 60.0 un.",
+                ("OTTIMO" if fuel_succ <= 60 else "STANDARD") if succ_cnt > 0 else "N/A",
+            ],
             ["Carburante Medio Voli Falliti", f"{fuel_fail:.1f} un." if fail_cnt > 0 else "0 fallimenti", "N/A", "OTTIMO" if fail_cnt == 0 else "DIAGNOSI"],
             ["Durata Media Volo", f"{steps:.0f} step ({steps/50:.1f}s)", "150 - 350 step", "NOMINALE"],
         ]
@@ -256,7 +263,12 @@ def genera_pdf_report(
         table_vals = [
             ["Tasso di Allunaggio Riuscito", f"{success_rate:.1f}%", ">= 80.0%", "OBIETTIVO RAGGIUNTO" if success_rate >= 80 else "IN OTTIMIZZAZIONE"],
             ["Prove di Valutazione", f"{succ_count} successi / {fail_count} fallimenti", "Campione misto", "CAMPIONATO"],
-            ["Carburante Medio Voli Riusciti", f"{fuel_succ:.1f} unità", "< 60.0 unità", "OTTIMO" if fuel_succ <= 60 else "STANDARD"],
+            [
+                "Carburante Medio Voli Riusciti",
+                f"{fuel_succ:.1f} unità" if succ_count > 0 else "N/A (0 successi)",
+                "< 60.0 unità",
+                ("OTTIMO" if fuel_succ <= 60 else "STANDARD") if succ_count > 0 else "N/A",
+            ],
             ["Carburante Medio Voli Falliti", fuel_fail_val, fuel_fail_ref, fuel_fail_stato],
             ["Durata Media Volo", f"{flight_steps:.0f} step ({flight_steps/50:.1f} s)", "150 - 350 step", "NOMINALE"],
         ]
@@ -379,7 +391,9 @@ def genera_report_esperimento(
     """
     # 1. Risoluzione della directory della run
     source_dir: Path | None = None
-    if isinstance(run_or_fav, dict):
+    if isinstance(run_or_fav, LoadedFavorite):
+        source_dir = Path(run_or_fav.dir_path)
+    elif isinstance(run_or_fav, dict):
         if "checkpoint_dir" in run_or_fav:
             source_dir = Path(run_or_fav["checkpoint_dir"])
         elif "path" in run_or_fav:
@@ -514,8 +528,11 @@ def genera_report_esperimento(
         gif_md_section = (
             "\n---\n\n"
             "## 4. Evoluzione dell'Apprendimento (Timelapse Fasi di Training)\n"
-            "![Timelapse Evoluzione](evoluzione_apprendimento.gif)\n"
+            f"![Timelapse Evoluzione]({target_gif_path.name})\n"
         )
+
+    succ_fuel_md = f"**{fuel_succ:.1f} unità**" if succ_count > 0 else "**N/A (0 successi)**"
+    succ_fuel_badge_md = ("✅ Ottimo" if fuel_succ <= 60 else "ℹ️ Standard") if succ_count > 0 else "⚠️ 0 successi"
 
     md_content = f"""# 📊 Scheda Tecnica Esperimento — Reinforcement Learning
 **Titolo:** {titolo}  
@@ -538,7 +555,7 @@ def genera_report_esperimento(
 |---|---|---|---|
 | **Percentuale Allunaggi Riusciti** | **{success_rate:.1f}%** | ${success_symbol} 80.0\\%$ | {'✅ Raggiunto' if success_rate >= 80 else '⚠️ In ottimizzazione'} |
 | **Allunaggi Riusciti / Falliti** | **{succ_count} successi / {fail_count} fallimenti** | Campione misto | 🎯 Diagnostica completa |
-| **Consumo Carburante (Voli Riusciti)** | **{fuel_succ:.1f} unità** | $< 60.0$ unità | {'✅ Ottimo' if fuel_succ <= 60 else 'ℹ️ Standard'} |
+| **Consumo Carburante (Voli Riusciti)** | {succ_fuel_md} | $< 60.0$ unità | {succ_fuel_badge_md} |
 | **Consumo Carburante (Voli Falliti)** | **{fail_fuel_val}** | {fail_fuel_ref} | {fail_fuel_esito} |
 | **Durata Media Volo** | **{flight_steps:.0f} step ({flight_steps/50:.1f} s)** | $150 - 350$ step | {'✅ Nominale' if 150 <= flight_steps <= 350 else 'ℹ️ Accettabile'} |
 
@@ -685,9 +702,9 @@ def genera_report_esperimento(
                 </tr>
                 <tr>
                     <td><strong>Carburante Voli Riusciti</strong></td>
-                    <td>{fuel_succ:.1f} unità</td>
+                    <td>{f"{fuel_succ:.1f} unità" if succ_count > 0 else "N/A (0 successi)"}</td>
                     <td>&lt; 60.0 unità</td>
-                    <td><span class="badge">Efficienza</span></td>
+                    <td><span class="badge">{("Ottimo" if fuel_succ <= 60 else "Standard") if succ_count > 0 else "N/A"}</span></td>
                 </tr>
                 <tr>
                     <td><strong>Carburante Voli Falliti</strong></td>
@@ -769,6 +786,8 @@ def _esegui_valutazione_comparativa_lunar(
     label_b: str,
     n_episodes: int = 20,
     video_seeds: list[int] | None = None,
+    env_kwargs_a: dict[str, Any] | None = None,
+    env_kwargs_b: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Esegue un confronto deterministico su 20 scenari identici ed estrae 2 video split-screen."""
     import gymnasium as gym
@@ -778,10 +797,14 @@ def _esegui_valutazione_comparativa_lunar(
     if model_a is None or model_b is None:
         return {}
 
+    kw_a = dict(env_kwargs_a or {})
+    kw_b = dict(env_kwargs_b or {})
+
     seeds = [1000 + i for i in range(n_episodes)]
     v_seeds = video_seeds or [42, 999]
 
-    env = gym.make("LunarLander-v3")
+    env_a = gym.make("LunarLander-v3", **kw_a)
+    env_b = env_a if kw_a == kw_b else gym.make("LunarLander-v3", **kw_b)
     pred_a = make_fast_predictor(model_a)
     pred_b = make_fast_predictor(model_b)
 
@@ -794,7 +817,7 @@ def _esegui_valutazione_comparativa_lunar(
     try:
         for s in seeds:
             # Run A
-            obs, _ = env.reset(seed=s)
+            obs, _ = env_a.reset(seed=s)
             done = False
             fuel_a = 0.0
             steps_a = 0
@@ -804,15 +827,15 @@ def _esegui_valutazione_comparativa_lunar(
             while not done and steps_a < 1000:
                 act = pred_a(obs, True)
                 if act == 2:
-                    fuel_a += 0.30
+                    fuel_a += FUEL_MAIN_ENGINE
                 elif act in (1, 3):
-                    fuel_a += 0.03
-                obs, rew, term, trunc, _ = env.step(act)
+                    fuel_a += FUEL_SIDE_ENGINE
+                obs, rew, term, trunc, _ = env_a.step(act)
                 steps_a += 1
                 done = bool(term or trunc)
             succ_a, _, _, _ = classify_lunar_lander_outcome(
                 obs=obs, original_reward=float(rew), terminated=bool(term),
-                truncated=bool(trunc), unwrapped=env.unwrapped
+                truncated=bool(trunc), unwrapped=env_a.unwrapped
             )
             if succ_a:
                 results_a["successes"] += 1
@@ -820,7 +843,7 @@ def _esegui_valutazione_comparativa_lunar(
             results_a["steps"].append(steps_a)
 
             # Run B
-            obs, _ = env.reset(seed=s)
+            obs, _ = env_b.reset(seed=s)
             done = False
             fuel_b = 0.0
             steps_b = 0
@@ -830,15 +853,15 @@ def _esegui_valutazione_comparativa_lunar(
             while not done and steps_b < 1000:
                 act = pred_b(obs, True)
                 if act == 2:
-                    fuel_b += 0.30
+                    fuel_b += FUEL_MAIN_ENGINE
                 elif act in (1, 3):
-                    fuel_b += 0.03
-                obs, rew, term, trunc, _ = env.step(act)
+                    fuel_b += FUEL_SIDE_ENGINE
+                obs, rew, term, trunc, _ = env_b.step(act)
                 steps_b += 1
                 done = bool(term or trunc)
             succ_b, _, _, _ = classify_lunar_lander_outcome(
                 obs=obs, original_reward=float(rew), terminated=bool(term),
-                truncated=bool(trunc), unwrapped=env.unwrapped
+                truncated=bool(trunc), unwrapped=env_b.unwrapped
             )
             if succ_b:
                 results_b["successes"] += 1
@@ -860,17 +883,20 @@ def _esegui_valutazione_comparativa_lunar(
             else:
                 ties += 1
     finally:
-        env.close()
+        env_a.close()
+        if env_b is not env_a:
+            env_b.close()
 
     # Generazione video split-screen su 2 scenari
     video_paths: list[Path] = []
     try:
-        render_env = gym.make("LunarLander-v3", render_mode="rgb_array")
+        render_env_a = gym.make("LunarLander-v3", render_mode="rgb_array", **kw_a)
+        render_env_b = render_env_a if kw_a == kw_b else gym.make("LunarLander-v3", render_mode="rgb_array", **kw_b)
         for idx, vs in enumerate(v_seeds):
             # Registra A
-            obs, _ = render_env.reset(seed=vs)
+            obs, _ = render_env_a.reset(seed=vs)
             frames_a = []
-            f = render_env.render()
+            f = render_env_a.render()
             if f is not None:
                 frames_a.append(f)
             done = False
@@ -879,28 +905,28 @@ def _esegui_valutazione_comparativa_lunar(
             rew = 0.0
             term = False
             trunc = False
-            while not done and st_a < 800:
+            while not done and st_a < 1000:
                 act = pred_a(obs, True)
                 if act == 2:
-                    fuel_va += 0.30
+                    fuel_va += FUEL_MAIN_ENGINE
                 elif act in (1, 3):
-                    fuel_va += 0.03
-                obs, rew, term, trunc, _ = render_env.step(act)
+                    fuel_va += FUEL_SIDE_ENGINE
+                obs, rew, term, trunc, _ = render_env_a.step(act)
                 st_a += 1
                 done = bool(term or trunc)
                 if st_a % 2 == 0 or done:
-                    f = render_env.render()
+                    f = render_env_a.render()
                     if f is not None:
                         frames_a.append(f)
             succ_va, _, _, _ = classify_lunar_lander_outcome(
                 obs=obs, original_reward=float(rew), terminated=bool(term),
-                truncated=bool(trunc), unwrapped=render_env.unwrapped
+                truncated=bool(trunc), unwrapped=render_env_a.unwrapped
             )
 
             # Registra B
-            obs, _ = render_env.reset(seed=vs)
+            obs, _ = render_env_b.reset(seed=vs)
             frames_b = []
-            f = render_env.render()
+            f = render_env_b.render()
             if f is not None:
                 frames_b.append(f)
             done = False
@@ -909,22 +935,22 @@ def _esegui_valutazione_comparativa_lunar(
             rew = 0.0
             term = False
             trunc = False
-            while not done and st_b < 800:
+            while not done and st_b < 1000:
                 act = pred_b(obs, True)
                 if act == 2:
-                    fuel_vb += 0.30
+                    fuel_vb += FUEL_MAIN_ENGINE
                 elif act in (1, 3):
-                    fuel_vb += 0.03
-                obs, rew, term, trunc, _ = render_env.step(act)
+                    fuel_vb += FUEL_SIDE_ENGINE
+                obs, rew, term, trunc, _ = render_env_b.step(act)
                 st_b += 1
                 done = bool(term or trunc)
                 if st_b % 2 == 0 or done:
-                    f = render_env.render()
+                    f = render_env_b.render()
                     if f is not None:
                         frames_b.append(f)
             succ_vb, _, _, _ = classify_lunar_lander_outcome(
                 obs=obs, original_reward=float(rew), terminated=bool(term),
-                truncated=bool(trunc), unwrapped=render_env.unwrapped
+                truncated=bool(trunc), unwrapped=render_env_b.unwrapped
             )
 
             tag_a = f"{label_a[:16]} ({'OK' if succ_va else 'FAIL'} | {fuel_va:.1f} carb)"
@@ -940,7 +966,9 @@ def _esegui_valutazione_comparativa_lunar(
             )
             if out_v.exists():
                 video_paths.append(out_v)
-        render_env.close()
+        render_env_a.close()
+        if render_env_b is not render_env_a:
+            render_env_b.close()
     except Exception as e:
         print(f"[play2learn] Avviso: registrazione video split-screen saltata: {e}")
 
@@ -1075,7 +1103,14 @@ def confronta_run(
 
     for item in raw_items:
         source_dir = None
-        if isinstance(item, dict):
+        if isinstance(item, LoadedFavorite):
+            source_dir = Path(item.dir_path)
+            if not source_dir.exists():
+                item = item.metadata
+        elif isinstance(item, tuple) and len(item) >= 2 and isinstance(item[1], dict):
+            item = item[1]
+
+        if source_dir is None and isinstance(item, dict):
             if "checkpoint_dir" in item:
                 source_dir = Path(item["checkpoint_dir"])
             elif "dir_path" in item:
@@ -1084,7 +1119,11 @@ def confronta_run(
                 source_dir = Path(item["path"])
             elif "run_dir" in item:
                 source_dir = Path(item["run_dir"])
-            else:
+            elif "run_id" in item:
+                resolved = find_run_by_timestamp(str(item["run_id"]))
+                if resolved and resolved.exists():
+                    source_dir = resolved
+            if source_dir is None or not source_dir.exists():
                 runs_data.append(item)
                 continue
         elif isinstance(item, (str, Path)):
@@ -1120,7 +1159,9 @@ def confronta_run(
                         "eval_mean_fuel": float(metrics.get("mean_fuel", 0.0)),
                         "eval_mean_length": float(metrics.get("mean_length", 0.0)),
                         "mission": mission.get("title", ""),
+                        "env_kwargs": mission.get("env_kwargs", {}),
                         "dir_name": source_dir.name,
+                        "source_dir": str(source_dir),
                     })
                 except Exception:
                     continue
@@ -1198,8 +1239,8 @@ def confronta_run(
         try:
             r_a = runs_data[0]
             r_b = runs_data[1]
-            dir_a = Path(get_default_runs_dir()) / r_a["dir_name"]
-            dir_b = Path(get_default_runs_dir()) / r_b["dir_name"]
+            dir_a = Path(r_a["source_dir"]) if r_a.get("source_dir") else Path(get_default_runs_dir()) / r_a.get("dir_name", "")
+            dir_b = Path(r_b["source_dir"]) if r_b.get("source_dir") else Path(get_default_runs_dir()) / r_b.get("dir_name", "")
             print("\n⚔️ Avvio valutazione estesa testa a testa su 20 scenari identici...")
             ext = _esegui_valutazione_comparativa_lunar(
                 run_dir_a=dir_a,
@@ -1208,6 +1249,8 @@ def confronta_run(
                 label_b=r_b["name"],
                 n_episodes=20,
                 video_seeds=[42, 999],
+                env_kwargs_a=r_a.get("env_kwargs"),
+                env_kwargs_b=r_b.get("env_kwargs"),
             )
             if ext:
                 extended_results = ext
@@ -1260,7 +1303,7 @@ def genera_report_da_timestamp(
         mostra_cronologia_run()
         return {}
 
-    print(f"🔍 Run individuata con successo: runs/{run_dir.name}")
+    print(f"🔍 Run individuata con successo: {run_dir}")
 
     meta_file = run_dir / "run_metadata.json"
     if meta_file.exists():
@@ -1326,7 +1369,7 @@ def genera_report_da_timestamp(
                 videos_dir = run_dir / "videos"
                 videos_dir.mkdir(parents=True, exist_ok=True)
 
-                print(f"🎬 Registrazione di nuovi video di test in: runs/{run_dir.name}/videos/")
+                print(f"🎬 Registrazione di nuovi video di test in: {videos_dir}")
                 adv_stats = evaluate_and_record(
                     model=model,
                     env_id=env_id,

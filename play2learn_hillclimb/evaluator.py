@@ -30,7 +30,7 @@ from play2learn_hillclimb.config import (
     MISSIONS,
     TARGET_DISTANCE_SUCCESS,
 )
-from play2learn_hillclimb.environment import HillClimbRewardWrapper
+from play2learn_hillclimb.environment import HillClimbRewardWrapper, _validate_mission
 
 
 EVAL_SEEDS = [
@@ -70,7 +70,7 @@ def evaluate_and_record(
             "video_filenames": [],
         }
 
-    mission_cfg = MISSIONS.get(mission, MISSIONS["campagna_standard"])
+    mission_cfg = _validate_mission(mission)
     difficulty = float(mission_cfg.get("difficulty", -150.0))
     original_noise = bool(mission_cfg.get("original_noise", False))
 
@@ -132,13 +132,30 @@ def evaluate_and_record(
                 if term or trunc:
                     break
 
-            telem = info.get("telemetry", {})
+            telem = info.get("telemetry")
+            if not telem:
+                uw = getattr(eval_env, "unwrapped", eval_env)
+                ag = getattr(uw, "agent", None)
+                car = getattr(ag, "car", None) if ag is not None else None
+                is_dead = bool(getattr(ag, "dead", False)) or bool(getattr(car, "dead", False))
+                final_x = float(obs[0]) if len(obs) > 0 else 0.0
+                final_ang = abs(float(obs[2])) if len(obs) > 2 else 0.0
+                is_succ_fb = (not is_dead) and (final_x >= TARGET_DISTANCE_SUCCESS)
+                is_crash_fb = is_dead
+                is_tout_fb = not is_succ_fb and not is_crash_fb
+                telem = eval_env.get_episode_telemetry(
+                    is_success=is_succ_fb,
+                    is_crashed=is_crash_fb,
+                    is_timeout=is_tout_fb,
+                    is_flipped=final_ang > 1.4,
+                )
+
             dist = float(telem.get("distance", telem.get("max_distance", obs[0])))
             spd = float(telem.get("max_speed", 0.0))
             air = float(telem.get("airtime_pct", 0.0))
             flp = int(telem.get("flips", 0))
 
-            is_succ = bool(telem.get("is_success", dist >= TARGET_DISTANCE_SUCCESS))
+            is_succ = bool(telem.get("is_success", False))
             is_crash = bool(telem.get("is_crashed", False))
             is_tout = bool(telem.get("is_timeout", not is_succ and not is_crash))
 
@@ -255,7 +272,7 @@ def crea_gif_evoluzione_apprendimento(
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    mission_cfg = MISSIONS.get(mission, MISSIONS["campagna_standard"])
+    mission_cfg = _validate_mission(mission)
     difficulty = float(mission_cfg.get("difficulty", -150.0))
     original_noise = bool(mission_cfg.get("original_noise", False))
 
@@ -269,7 +286,8 @@ def crea_gif_evoluzione_apprendimento(
             final_weights = None
 
     try:
-        for step_num, snap in milestones:
+        total_stages = len(milestones)
+        for stage_idx, (step_num, snap) in enumerate(milestones, start=1):
             if isinstance(snap, dict) and model is not None and hasattr(model, "policy"):
                 try:
                     model.policy.load_state_dict(snap)
@@ -291,17 +309,28 @@ def crea_gif_evoluzione_apprendimento(
             )
             env = HillClimbRewardWrapper(raw)
             obs, _ = env.reset(seed=seed)
+            banner: Optional[np.ndarray] = None
 
             try:
                 for s in range(max_steps_per_milestone):
                     act = pred(obs, True)
                     obs, r, term, trunc, _ = env.step(act)
-                    if s % 3 == 0:
+                    if s % 3 == 0 or term or trunc:
                         frame_arr = env.render()
                         if frame_arr is not None:
-                            im = Image.fromarray(frame_arr)
-                            w, h = im.size
-                            frames.append(im.resize((w // 2, h // 2)))
+                            h, w = frame_arr.shape[:2]
+                            out_w, out_h = max(2, w // 2), max(2, h // 2)
+                            buf = np.empty((out_h, out_w, 3), dtype=np.uint8)
+                            fast_resize_into(frame_arr, buf)
+                            if banner is None:
+                                banner = render_banner_once(
+                                    width=out_w,
+                                    line1=f"Fase {stage_idx}/{total_stages} | Step {int(step_num):,}",
+                                    line2=f"Tracciato: {mission}",
+                                    height=34,
+                                )
+                            buf[:34, :, :] = banner
+                            frames.append(Image.fromarray(buf))
                     if term or trunc:
                         break
             finally:

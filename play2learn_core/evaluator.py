@@ -239,7 +239,8 @@ def record_episode_streaming(
 
         if outcome_fn is not None:
             unwrapped = getattr(env, "unwrapped", env)
-            succ, crash, tout, _ = outcome_fn(obs, last_reward, terminated, truncated, unwrapped)
+            orig_rew = float(info.get("original_gym_reward", last_reward))
+            succ, crash, tout, _ = outcome_fn(obs, orig_rew, terminated, truncated, unwrapped)
             is_success = succ
         else:
             is_success = bool(info.get("is_success", False))

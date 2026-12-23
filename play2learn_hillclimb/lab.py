@@ -53,6 +53,12 @@ from play2learn_hillclimb.environment import (
     _make_single_env,
     HillClimbRewardWrapper,
     classify_hill_climb_outcome,
+    _validate_mission,
+)
+from play2learn_core.evaluator import (
+    make_fast_predictor,
+    create_split_screen_comparison_mp4,
+    RENDER_LOCK,
 )
 from play2learn_hillclimb.agent import (
     create_ppo_agent,
@@ -71,6 +77,7 @@ from play2learn_hillclimb.visualizer import (
 )
 from play2learn_hillclimb.storage import (
     BASE_RUNS_DIR,
+    get_default_runs_dir,
     create_run_directory,
     comprimi_archivio,
     find_run_by_timestamp,
@@ -135,11 +142,11 @@ def _display_report_popup(run_dir: Path, rep_files: dict[str, Path], succ_rate: 
                 </div>
             </div>
             <div style="background:#ffffff; border-radius:8px; padding:12px 16px; margin-top:10px; font-size:13px; color:#333;">
-                <div>📁 <strong>Cartella Esperimento:</strong> <code>runs/{run_name}</code></div>
+                <div>📁 <strong>Cartella Esperimento:</strong> <code>{html.escape(str(run_dir))}</code></div>
                 <div style="margin-top:5px;">📄 <strong>Scheda Tecnica PDF:</strong> <code>{pdf_name}</code></div>
                 <div style="margin-top:5px;">🌐 <strong>Report HTML Interattivo:</strong> <code>{html_name}</code></div>
                 <div style="margin-top:5px;">📝 <strong>Riepilogo Markdown:</strong> <code>{md_name}</code></div>
-                <div style="margin-top:5px;">🎬 <strong>Video di Valutazione:</strong> archiviati in <code>runs/{run_name}/</code></div>
+                <div style="margin-top:5px;">🎬 <strong>Video di Valutazione:</strong> archiviati in <code>{html.escape(str(run_dir))}</code></div>
             </div>
             <div style="margin-top:12px; padding:10px 14px; background:#fff9c4; border-radius:8px; border-left:4px solid #fbc02d; font-size:12.8px; color:#5d4037;">
                 ⭐ <strong>I Tuoi Preferiti:</strong> Puoi salvare questa run tra i tuoi preferiti con:<br>
@@ -271,6 +278,7 @@ def run_lab(
     if crea_gif is not None:
         crea_gif_evoluzione = crea_gif
 
+    mission_cfg = _validate_mission(mission)
     tag_str = f" - {nome_run}" if nome_run else ""
     print("═════════════════════════════════════════════════════════════════════")
     print(f" 🏎️  AVVIO ESPERIMENTO DIDATTICO: HILL CLIMB RACING ({mission}){tag_str}")
@@ -293,6 +301,7 @@ def run_lab(
         reward_fn=reward_fn,
         target_distance=TARGET_DISTANCE_SUCCESS,
         seed=seed,
+        use_reward_norm=use_reward_norm,
     )
 
     # 2. Inizializzazione agente PPO
@@ -331,6 +340,16 @@ def run_lab(
     best_model_path = run_dir / "best_model.zip"
     if not best_model_path.exists():
         model.save(str(best_model_path))
+    elif getattr(cb, "best_success_rate", -1.0) > getattr(cb, "current_moving_success_rate", 0.0) + 5.0:
+        try:
+            best_loaded = PPO.load(str(best_model_path), device=device)
+            model.policy.load_state_dict(best_loaded.policy.state_dict())
+            print(
+                f"[play2learn] Ripristinato per la valutazione il miglior snapshot "
+                f"(picco successo mobile: {cb.best_success_rate:.1f}%)."
+            )
+        except Exception:
+            pass
 
     # 6. Valutazione e Registrazione Video
     print("\n🔍 Valutazione finale su 20 scenari di collaudo...")
@@ -370,12 +389,17 @@ def run_lab(
         except Exception as e:
             print(f"[play2learn] Avviso plot telemetria: {e}")
 
-    # Estrazione codice sorgente custom_reward per il report
+    # Estrazione codice sorgente custom_reward per il report e salvataggio su reward_function.py
     reward_source_code = None
     if reward_fn is not None:
         try:
             import inspect
             reward_source_code = inspect.getsource(reward_fn)
+            from play2learn_core.storage import atomic_write_text
+            atomic_write_text(
+                run_dir / "reward_function.py",
+                f'"""\nFunzione di Reward per {run_dir.name}\n"""\n\n{reward_source_code}\n',
+            )
         except Exception:
             pass
 
@@ -403,6 +427,39 @@ def run_lab(
     report_title = f"Esperimento Hill Climb Racing - {nome_run}" if nome_run else "Esperimento Hill Climb Racing"
     rep_files = genera_report_esperimento(run_dir, metadata=metadata, titolo=report_title)
 
+    # 9b. Archiviazione automatica in 'runs/successi/' se successo >= 80%
+    succ_rate = float(eval_metrics.get("success_rate", eval_metrics.get("eval_success_rate", 0.0)))
+    if succ_rate >= 80.0:
+        try:
+            import shutil
+            from play2learn_core.storage import atomic_write_json, unique_dir
+            succ_root = run_dir.parent / "successi"
+            succ_root.mkdir(parents=True, exist_ok=True)
+            succ_dest = unique_dir(succ_root, run_dir.name)
+            shutil.copytree(run_dir, succ_dest, dirs_exist_ok=True)
+            idx_file = succ_root / "index.json"
+            try:
+                import json
+                succ_idx = json.loads(idx_file.read_text(encoding="utf-8")) if idx_file.exists() else []
+                if not isinstance(succ_idx, list):
+                    succ_idx = []
+            except Exception:
+                succ_idx = []
+            succ_idx.insert(0, {
+                "run_id": run_dir.name,
+                "nome": nome_run or mission,
+                "mission": mission_title,
+                "success_rate": succ_rate,
+                "mean_distance": float(eval_metrics.get("mean_distance", 0.0)),
+                "max_distance": float(eval_metrics.get("max_distance", 0.0)),
+                "timestamp": metadata["timestamp"],
+                "dir_path": str(succ_dest),
+            })
+            atomic_write_json(idx_file, succ_idx)
+            print(f"🏆 Obiettivo >= 80% raggiunto! Esperimento archiviato in: {succ_dest}")
+        except Exception as exc:
+            print(f"[play2learn] Avviso archiviazione successi: {exc}")
+
     # 10. Stampa diagnosi finale
     print(diagnose_hill_climb_behavior(eval_metrics))
 
@@ -415,7 +472,6 @@ def run_lab(
             failure_videos=eval_metrics.get("failure_videos", []),
             gif_path=gif_path,
         )
-        succ_rate = float(eval_metrics.get("success_rate", eval_metrics.get("eval_success_rate", 0.0)))
         _display_report_popup(run_dir, rep_files, succ_rate)
 
     res = LabResult(metadata)
@@ -438,31 +494,307 @@ def collauda_missione(
     mission: str = "deserto_dune",
     eval_episodes: int = 10,
     seed: int = 42,
+    reward_fn: Optional[Callable] = None,
+    output_dir: Optional[str | Path] = None,
+    display_in_notebook: bool = False,
     **kwargs: Any,
 ) -> dict[str, Any]:
     """Collauda un modello già addestrato su una missione specifica estrema."""
+    _validate_mission(mission)
     print(f"\n🚗 Collaudo Modello su Missione Sfida: '{mission}'...")
+    out_p = Path(output_dir) if output_dir is not None else None
+    if out_p is None and display_in_notebook:
+        out_p = create_run_directory(prefix=f"collaudo_{mission}")
+
     results = evaluate_and_record(
         model=model,
         mission=mission,
+        reward_fn=reward_fn,
+        output_dir=out_p,
         eval_seeds=[seed + i * 17 for i in range(eval_episodes)],
         max_steps=1600,
         frame_skip=3,
     )
     print(diagnose_hill_climb_behavior(results))
+    if display_in_notebook:
+        display_notebook_summary(
+            videos=results.get("video_paths", []),
+            success_videos=results.get("success_videos", []),
+            failure_videos=results.get("failure_videos", []),
+        )
     return results
+
+
+def _load_hillclimb_model_from_run(run_dir: Path) -> Any:
+    """Carica il checkpoint PPO da una cartella di run Hill Climb."""
+    if not _SB3_AVAILABLE or not run_dir.exists():
+        return None
+    for fname in ("best_model.zip", "final_model.zip"):
+        cand = run_dir / fname
+        if cand.exists():
+            return PPO.load(str(cand), device="cpu")
+    zips = list(run_dir.glob("*.zip"))
+    if zips:
+        return PPO.load(str(zips[0]), device="cpu")
+    return None
+
+
+def _resolve_hillclimb_mission_key(meta: dict[str, Any]) -> str:
+    raw = meta.get("mission") or meta.get("mission_name") or "campagna_standard"
+    key = str(raw.get("key", "campagna_standard")) if isinstance(raw, dict) else str(raw)
+    return key if key in MISSIONS else "campagna_standard"
+
+
+def _esegui_valutazione_comparativa_hillclimb(
+    run_dir_a: Path,
+    run_dir_b: Path,
+    label_a: str,
+    label_b: str,
+    mission_a: str = "campagna_standard",
+    mission_b: str = "campagna_standard",
+    n_episodes: int = 10,
+    video_seeds: list[int] | None = None,
+    output_dir: Optional[Path] = None,
+    frame_skip: int = 3,
+    max_steps: int = 1600,
+) -> dict[str, Any]:
+    """Valuta due modelli Hill Climb su seed identici e registra video split-screen."""
+    model_a = _load_hillclimb_model_from_run(run_dir_a)
+    model_b = _load_hillclimb_model_from_run(run_dir_b)
+    if model_a is None or model_b is None:
+        return {}
+
+    m_a = mission_a if mission_a in MISSIONS else "campagna_standard"
+    m_b = mission_b if mission_b in MISSIONS else "campagna_standard"
+    seeds = [1000 + i * 17 for i in range(max(1, int(n_episodes)))]
+    v_seeds = video_seeds if video_seeds is not None else [42, 137]
+    out_root = Path(output_dir) if output_dir is not None else get_default_runs_dir()
+    out_root.mkdir(parents=True, exist_ok=True)
+
+    pred_a = make_fast_predictor(model_a)
+    pred_b = make_fast_predictor(model_b)
+
+    def _run_eval_ep(env: gym.Env, pred_fn: Callable, s: int) -> tuple[bool, float]:
+        obs, _ = env.reset(seed=s)
+        steps = 0
+        info: dict[str, Any] = {}
+        while steps < max_steps:
+            act = pred_fn(obs, True)
+            obs, _, term, trunc, info = env.step(act)
+            steps += 1
+            if term or trunc:
+                break
+        telem = info.get("telemetry", {})
+        if not telem:
+            uw = getattr(env, "unwrapped", env)
+            ag = getattr(uw, "agent", None)
+            car = getattr(ag, "car", None) if ag is not None else None
+            is_dead = bool(getattr(ag, "dead", False)) or bool(getattr(car, "dead", False))
+            dist = float(getattr(car, "max_distance", obs[0])) if car is not None else float(obs[0])
+            is_succ = (not is_dead) and (dist >= TARGET_DISTANCE_SUCCESS)
+            return is_succ, dist
+        return bool(telem.get("is_success", False)), float(telem.get("distance", telem.get("max_distance", obs[0])))
+
+    env_a = _make_single_env(mission=m_a, render_mode=None, frame_skip=frame_skip)
+    env_b = env_a if m_a == m_b else _make_single_env(mission=m_b, render_mode=None, frame_skip=frame_skip)
+
+    dists_a: list[float] = []
+    dists_b: list[float] = []
+    succ_a_cnt = 0
+    succ_b_cnt = 0
+    wins_a = 0
+    wins_b = 0
+    ties = 0
+
+    try:
+        for s in seeds:
+            ok_a, d_a = _run_eval_ep(env_a, pred_a, s)
+            ok_b, d_b = _run_eval_ep(env_b, pred_b, s)
+            if ok_a:
+                succ_a_cnt += 1
+            if ok_b:
+                succ_b_cnt += 1
+            dists_a.append(d_a)
+            dists_b.append(d_b)
+
+            if ok_a and not ok_b:
+                wins_a += 1
+            elif ok_b and not ok_a:
+                wins_b += 1
+            elif d_a > d_b + 5.0:
+                wins_a += 1
+            elif d_b > d_a + 5.0:
+                wins_b += 1
+            else:
+                ties += 1
+    finally:
+        env_a.close()
+        if env_b is not env_a:
+            env_b.close()
+
+    video_paths: list[Path] = []
+    try:
+        def _record_frames(m_key: str, pred_fn: Callable, s: int) -> tuple[list[np.ndarray], bool, float]:
+            frames: list[np.ndarray] = []
+            env_r = _make_single_env(mission=m_key, render_mode="rgb_array", frame_skip=frame_skip)
+            try:
+                with RENDER_LOCK:
+                    obs, _ = env_r.reset(seed=s)
+                    f0 = env_r.render()
+                    if f0 is not None:
+                        frames.append(f0)
+                    steps = 0
+                    info: dict[str, Any] = {}
+                    while steps < max_steps:
+                        act = pred_fn(obs, True)
+                        obs, _, term, trunc, info = env_r.step(act)
+                        steps += 1
+                        done = bool(term or trunc)
+                        if (steps % 1 == 0 and steps <= max_steps) or done:
+                            f = env_r.render()
+                            if f is not None:
+                                frames.append(f)
+                        if done:
+                            break
+                telem = info.get("telemetry", {})
+                if not telem:
+                    uw = getattr(env_r, "unwrapped", env_r)
+                    ag = getattr(uw, "agent", None)
+                    car = getattr(ag, "car", None) if ag is not None else None
+                    is_dead = bool(getattr(ag, "dead", False)) or bool(getattr(car, "dead", False))
+                    dist = float(getattr(car, "max_distance", obs[0])) if car is not None else float(obs[0])
+                    ok = (not is_dead) and (dist >= TARGET_DISTANCE_SUCCESS)
+                else:
+                    ok = bool(telem.get("is_success", False))
+                    dist = float(telem.get("distance", telem.get("max_distance", obs[0])))
+                return frames, ok, dist
+            finally:
+                env_r.close()
+
+        for vs in v_seeds:
+            frames_a, ok_va, d_va = _record_frames(m_a, pred_a, vs)
+            frames_b, ok_vb, d_vb = _record_frames(m_b, pred_b, vs)
+            tag_a = f"{label_a[:16]} ({'OK' if ok_va else 'FAIL'} | {d_va:.0f}m)"
+            tag_b = f"{label_b[:16]} ({'OK' if ok_vb else 'FAIL'} | {d_vb:.0f}m)"
+            out_v = out_root / f"confronto_corsa_seed{vs}.mp4"
+            create_split_screen_comparison_mp4(
+                frames_a=frames_a,
+                frames_b=frames_b,
+                label_a=tag_a,
+                label_b=tag_b,
+                output_path=out_v,
+                fps=max(1, 60 // max(1, frame_skip)),
+                target_height=240,
+            )
+            if out_v.exists():
+                video_paths.append(out_v)
+    except Exception as exc:
+        print(f"[play2learn] Avviso: registrazione video split-screen Hill Climb saltata: {exc}")
+
+    return {
+        "n_episodes": len(seeds),
+        "rate_a": (succ_a_cnt / len(seeds)) * 100.0,
+        "rate_b": (succ_b_cnt / len(seeds)) * 100.0,
+        "mean_dist_a": float(np.mean(dists_a)) if dists_a else 0.0,
+        "mean_dist_b": float(np.mean(dists_b)) if dists_b else 0.0,
+        "wins_a": wins_a,
+        "wins_b": wins_b,
+        "ties": ties,
+        "video_paths": video_paths,
+    }
+
+
+def _mostra_dashboard_testa_a_testa_hillclimb(r_a: dict[str, Any], r_b: dict[str, Any], ext: dict[str, Any]) -> None:
+    """Mostra la dashboard HTML interattiva di confronto testa a testa con video split-screen."""
+    try:
+        import base64
+        import html as _html
+        from IPython.display import HTML, display
+
+        wins_a, wins_b, ties = ext["wins_a"], ext["wins_b"], ext["ties"]
+        rate_a, rate_b = ext["rate_a"], ext["rate_b"]
+        d_a, d_b = ext["mean_dist_a"], ext["mean_dist_b"]
+        n_ep = ext["n_episodes"]
+        name_a = _html.escape(str(r_a.get("nome_run") or r_a.get("tag") or "Run A"))
+        name_b = _html.escape(str(r_b.get("nome_run") or r_b.get("tag") or "Run B"))
+
+        winner_banner = (
+            f"🏆 Vincitore Generale: <strong>{name_a}</strong> ({wins_a} vs {wins_b})"
+            if wins_a > wins_b else
+            (f"🏆 Vincitore Generale: <strong>{name_b}</strong> ({wins_b} vs {wins_a})" if wins_b > wins_a
+             else "🤝 Pareggio Perfetto tra le due configurazioni!")
+        )
+
+        video_cards = []
+        for vpath in ext.get("video_paths", []):
+            if vpath.exists():
+                b64 = base64.b64encode(vpath.read_bytes()).decode("ascii")
+                v_name = vpath.stem.replace("confronto_corsa_", "Tracciato ").capitalize()
+                video_cards.append(
+                    f'<div style="margin:8px; text-align:center; background:#1e293b; padding:10px; border-radius:8px; border:1.5px solid #38bdf8;">'
+                    f'<div style="font-weight:bold; color:#38bdf8; font-size:13px; margin-bottom:6px;">🎬 Sfida Split-Screen: {v_name}</div>'
+                    f'<video width="560" controls autoplay loop muted playsinline style="border-radius:6px; max-width:100%;">'
+                    f'<source src="data:video/mp4;base64,{b64}" type="video/mp4">'
+                    f'</video></div>'
+                )
+        videos_html = f'<div style="display:flex; flex-wrap:wrap; justify-content:center; gap:12px; margin-top:14px;">{"".join(video_cards)}</div>' if video_cards else ""
+
+        card_html = f"""
+        <div style="font-family:'Segoe UI',sans-serif; background:#0b1120; color:#f8fafc; padding:18px; border-radius:12px; margin:20px 0; border:2px solid #38bdf8;">
+            <h3 style="margin-top:0; color:#38bdf8; border-bottom:1px solid #1e293b; padding-bottom:8px;">⚔️ Sfida Diretta Hill Climb su {n_ep} Tracciati Identici</h3>
+            <div style="font-size:15px; margin-bottom:14px; background:#1e293b; padding:10px 14px; border-radius:8px; color:#fef08a;">{winner_banner}</div>
+            <table style="width:100%; border-collapse:collapse; font-size:13.5px; text-align:center; background:#111827;">
+                <thead style="background:#1e293b; color:#38bdf8;">
+                    <tr>
+                        <th style="padding:10px; text-align:left;">Metrica ({n_ep} Prove)</th>
+                        <th style="padding:10px;">🔵 {name_a}</th>
+                        <th style="padding:10px;">🟢 {name_b}</th>
+                        <th style="padding:10px;">Esito</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr style="border-bottom:1px solid #1f2937;">
+                        <td style="padding:10px; text-align:left;">Tasso di Successo (&ge; 800m)</td>
+                        <td style="padding:10px; font-weight:bold;">{rate_a:.1f}%</td>
+                        <td style="padding:10px; font-weight:bold;">{rate_b:.1f}%</td>
+                        <td style="padding:10px;">{f"+{rate_a-rate_b:.1f}% ({name_a})" if rate_a > rate_b else (f"+{rate_b-rate_a:.1f}% ({name_b})" if rate_b > rate_a else "Parità")}</td>
+                    </tr>
+                    <tr style="border-bottom:1px solid #1f2937;">
+                        <td style="padding:10px; text-align:left;">Distanza Media</td>
+                        <td style="padding:10px;">{d_a:.1f} m</td>
+                        <td style="padding:10px;">{d_b:.1f} m</td>
+                        <td style="padding:10px;">{f"+{d_a-d_b:.1f} m ({name_a})" if d_a > d_b else (f"+{d_b-d_a:.1f} m ({name_b})" if d_b > d_a else "Parità")}</td>
+                    </tr>
+                    <tr>
+                        <td style="padding:10px; text-align:left;">Round Vinti</td>
+                        <td style="padding:10px; font-weight:bold; color:#38bdf8;">{wins_a} / {n_ep}</td>
+                        <td style="padding:10px; font-weight:bold; color:#10b981;">{wins_b} / {n_ep}</td>
+                        <td style="padding:10px; color:#94a3b8;">{ties} pareggi</td>
+                    </tr>
+                </tbody>
+            </table>
+            {videos_html}
+        </div>
+        """
+        display(HTML(card_html))
+    except Exception:
+        pass
 
 
 def confronta_run(
     lista_risultati: Sequence[LabResult | dict[str, Any]] | str,
     output_image_path: Optional[Path | str] = None,
+    esegui_sfida_video: bool = True,
+    n_episodi_sfida: int = 10,
+    video_seeds: Optional[list[int]] = None,
     **kwargs: Any,
-) -> None:
-    """Mette a confronto le metriche e la telemetria di più sessioni di addestramento."""
+) -> dict[str, Any]:
+    """Mette a confronto le metriche, la telemetria, il grafico comparativo e video split-screen di più sessioni."""
     if not lista_risultati:
         print("[play2learn] Fornisci almeno un risultato da confrontare.")
-        return
+        return {}
 
+    eff_runs_dir = get_default_runs_dir()
     raw_items: list[Any] = []
     if isinstance(lista_risultati, str):
         raw_items = [x.strip() for x in lista_risultati.replace(";", ",").split(",") if x.strip()]
@@ -475,21 +807,32 @@ def confronta_run(
     unresolved: list[str] = []
 
     for item in raw_items:
-        if isinstance(item, (dict, LabResult)):
+        if isinstance(item, LoadedFavorite):
+            meta = dict(item.metadata)
+            if not meta.get("nome_run"):
+                meta["nome_run"] = item.entry.get("nome", item.dir_path.name)
+            meta["dir_path"] = str(item.dir_path)
+            meta["run_dir"] = str(item.dir_path)
+            resolved_runs.append(meta)
+        elif isinstance(item, (dict, LabResult)):
             meta = dict(item)
             resolved_runs.append(meta)
         elif isinstance(item, (str, Path)):
             p = Path(item)
             if p.exists() and p.is_dir() and (p / "run_metadata.json").exists():
-                resolved_runs.append(load_run_metadata(p))
+                meta = load_run_metadata(p)
+                meta.setdefault("dir_path", str(p))
+                resolved_runs.append(meta)
             else:
-                target_dir = find_run_by_timestamp(str(item), BASE_RUNS_DIR)
+                target_dir = find_run_by_timestamp(str(item), eff_runs_dir)
                 if target_dir is None:
-                    matches = list(BASE_RUNS_DIR.glob(f"*{item}*"))
+                    matches = list(eff_runs_dir.glob(f"*{item}*"))
                     if matches:
                         target_dir = matches[0]
                 if target_dir and target_dir.exists():
-                    resolved_runs.append(load_run_metadata(target_dir))
+                    meta = load_run_metadata(target_dir)
+                    meta.setdefault("dir_path", str(target_dir))
+                    resolved_runs.append(meta)
                 else:
                     unresolved.append(str(item))
 
@@ -498,7 +841,14 @@ def confronta_run(
 
     if not resolved_runs:
         print("[play2learn] Nessun dato valido trovato per il confronto.")
-        return
+        return {}
+
+    import re
+    save_img = Path(output_image_path) if output_image_path else eff_runs_dir / "confronto_hillclimb.png"
+    try:
+        plot_comparison(resolved_runs, save_path=save_img)
+    except Exception:
+        pass
 
     print("══════════════════════════════════════════════════════════════════════════════════")
     print(f"{'TIMESTAMP':<18} | {'RUN / MISSIONE':<24} | {'SUCCESSO %':<10} | {'DIST MEDIA':<12} | {'DIST MAX'}")
@@ -510,7 +860,9 @@ def confronta_run(
             miss = miss_data.get("title", miss_data.get("key", "standard"))[:22]
         else:
             miss = str(miss_data)[:22]
-        ts = str(r.get("timestamp", ""))[:17]
+        run_path_str = str(r.get("dir_path", r.get("run_dir", "")))
+        ts_m = re.search(r"(\d{8}_\d{6})", run_path_str)
+        ts = ts_m.group(1) if ts_m else str(r.get("timestamp", ""))[:19]
         succ = f"{metrics.get('success_rate', metrics.get('eval_success_rate', 0.0)):.1f}%"
         dmean = f"{metrics.get('mean_distance', 0.0):.1f}m"
         dmax = f"{metrics.get('max_distance', 0.0):.1f}m"
@@ -519,7 +871,8 @@ def confronta_run(
 
     # Visualizzazione tabella HTML arricchita su notebook se disponibile IPython
     try:
-        from IPython.display import HTML, display
+        import html as _html
+        from IPython.display import HTML, Image, display
         rows = []
         for r in resolved_runs:
             metrics = r.get("eval_metrics", {})
@@ -528,14 +881,16 @@ def confronta_run(
             bg_badge = "#e8f5e9" if succ_val >= 80.0 else ("#fff3e0" if succ_val >= 50.0 else "#ffebee")
             miss_data = r.get("mission", "standard")
             m_title = miss_data.get("title", miss_data.get("key", "standard")) if isinstance(miss_data, dict) else str(miss_data)
-            ts = str(r.get("timestamp", ""))
+            run_path_str = str(r.get("dir_path", r.get("run_dir", "")))
+            ts_m = re.search(r"(\d{8}_\d{6})", run_path_str)
+            ts = ts_m.group(1) if ts_m else str(r.get("timestamp", ""))
             dmean_val = float(metrics.get("mean_distance", 0.0))
             dmax_val = float(metrics.get("max_distance", 0.0))
-            air_val = float(metrics.get("airtime_pct", 0.0))
+            air_val = float(metrics.get("mean_airtime_pct", metrics.get("airtime_pct", 0.0)))
             rows.append(
                 f"<tr>"
-                f"<td style='padding:8px 12px; font-family:monospace; font-weight:bold; color:#1a237e; background:#f8f9fa;'>{ts}</td>"
-                f"<td style='padding:8px 12px; font-weight:bold;'>{m_title}</td>"
+                f"<td style='padding:8px 12px; font-family:monospace; font-weight:bold; color:#1a237e; background:#f8f9fa;'>{_html.escape(ts)}</td>"
+                f"<td style='padding:8px 12px; font-weight:bold;'>{_html.escape(m_title)}</td>"
                 f"<td style='padding:8px 12px; text-align:center;'><span style='background:{bg_badge}; color:{badge_color}; padding:3px 8px; border-radius:12px; font-weight:bold;'>{succ_val:.1f}%</span></td>"
                 f"<td style='padding:8px 12px; text-align:center;'>{dmean_val:.1f} m</td>"
                 f"<td style='padding:8px 12px; text-align:center;'>{dmax_val:.1f} m</td>"
@@ -563,8 +918,41 @@ def confronta_run(
         </div>
         """
         display(HTML(html_str))
+        if save_img.exists():
+            display(Image(filename=str(save_img)))
     except Exception:
         pass
+
+    extended_results: dict[str, Any] = {}
+    if esegui_sfida_video and len(resolved_runs) >= 2:
+        r_a, r_b = resolved_runs[0], resolved_runs[1]
+        dir_a = Path(r_a.get("dir_path", r_a.get("run_dir", "")))
+        dir_b = Path(r_b.get("dir_path", r_b.get("run_dir", "")))
+        if dir_a.exists() and dir_b.exists():
+            label_a = str(r_a.get("nome_run") or r_a.get("tag") or dir_a.name)
+            label_b = str(r_b.get("nome_run") or r_b.get("tag") or dir_b.name)
+            m_a = _resolve_hillclimb_mission_key(r_a)
+            m_b = _resolve_hillclimb_mission_key(r_b)
+            print(f"\n⚔️ Avvio sfida testa a testa Hill Climb su {n_episodi_sfida} tracciati identici...")
+            try:
+                ext = _esegui_valutazione_comparativa_hillclimb(
+                    run_dir_a=dir_a,
+                    run_dir_b=dir_b,
+                    label_a=label_a,
+                    label_b=label_b,
+                    mission_a=m_a,
+                    mission_b=m_b,
+                    n_episodes=n_episodi_sfida,
+                    video_seeds=video_seeds,
+                    output_dir=save_img.parent,
+                )
+                if ext:
+                    extended_results = ext
+                    _mostra_dashboard_testa_a_testa_hillclimb(r_a, r_b, ext)
+            except Exception as exc:
+                print(f"[play2learn] Nota: sfida testa a testa completata con avviso: {exc}")
+
+    return {"runs": resolved_runs, "comparison_plot": save_img, "head_to_head": extended_results}
 
 
 comprimi_runs = comprimi_archivio

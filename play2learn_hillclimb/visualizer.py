@@ -156,7 +156,11 @@ def plot_hill_telemetry(
 
     # 1. Distanza massima percorsa
     ax1 = axes[0, 0]
-    bars = ax1.bar(range(len(seeds)), distances, color=["#2ca02c" if d >= 800.0 else "#1f77b4" for d in distances])
+    colors = [
+        "#2ca02c" if bool(h.get("is_success", d >= 800.0)) else "#1f77b4"
+        for h, d in zip(history, distances)
+    ]
+    bars = ax1.bar(range(len(seeds)), distances, color=colors)
     ax1.axhline(800.0, color="red", linestyle="--", linewidth=1.5, label="Traguardo Successo (800m)")
     ax1.set_title("Distanza Raggiunta per Tracciato (m)")
     ax1.set_xlabel("Episodio di Test")
@@ -328,21 +332,31 @@ def plot_comparison(runs_data: list[dict[str, Any]], save_path: Path | str | Non
         speeds.append(float(meta.get("mean_speed", 0.0)))
         airtimes.append(float(meta.get("mean_airtime_pct", 0.0)))
 
+    import numpy as np
+    x = np.arange(len(labels))
     fig, axes = plt.subplots(2, 2, figsize=(12, 7))
     fig.suptitle("Confronto Sperimentale tra Run - Hill Climb Racing", fontsize=13, fontweight="bold")
 
-    axes[0, 0].bar(labels, successes, color="#2e7d32")
+    axes[0, 0].bar(x, successes, color="#2e7d32")
     axes[0, 0].set_title("Tasso di Successo (% >= 800m)")
     axes[0, 0].set_ylim(0, 105)
+    axes[0, 0].set_xticks(x)
+    axes[0, 0].set_xticklabels(labels, rotation=15, ha="right")
 
-    axes[0, 1].bar(labels, distances, color="#1565c0")
+    axes[0, 1].bar(x, distances, color="#1565c0")
     axes[0, 1].set_title("Distanza Media Percorsa (m)")
+    axes[0, 1].set_xticks(x)
+    axes[0, 1].set_xticklabels(labels, rotation=15, ha="right")
 
-    axes[1, 0].bar(labels, speeds, color="#e65100")
+    axes[1, 0].bar(x, speeds, color="#e65100")
     axes[1, 0].set_title("Velocità Media di Punta (m/s)")
+    axes[1, 0].set_xticks(x)
+    axes[1, 0].set_xticklabels(labels, rotation=15, ha="right")
 
-    axes[1, 1].bar(labels, airtimes, color="#6a1b9a")
+    axes[1, 1].bar(x, airtimes, color="#6a1b9a")
     axes[1, 1].set_title("Tempo Trascorso in Volo (%)")
+    axes[1, 1].set_xticks(x)
+    axes[1, 1].set_xticklabels(labels, rotation=15, ha="right")
 
     plt.tight_layout()
     if save_path is not None:

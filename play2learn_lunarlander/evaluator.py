@@ -381,7 +381,8 @@ def evaluate_and_record(
                         seed=cand["seed"],
                         actions=cand["actions"],
                         output_path=v_path,
-                        fps=50,
+                        fps=25,
+                        render_stride=2,
                         capture_gif_frames=is_best and create_gif,
                     )
                     success_videos.append(v_path)
@@ -406,7 +407,8 @@ def evaluate_and_record(
                         seed=cand["seed"],
                         actions=cand["actions"],
                         output_path=v_path,
-                        fps=50,
+                        fps=25,
+                        render_stride=2,
                         capture_gif_frames=False,
                     )
                     failure_videos.append(v_path)
@@ -584,8 +586,8 @@ def crea_gif_evoluzione_apprendimento(
 
                 banner = render_banner_once(
                     width=target_width,
-                    line1=f"Fase {idx + 1}/{total_stages} • Step {step_val:,} ({pct_val}%)",
-                    line2=f"Esito: {final_esito} • Durata: {step_count} step",
+                    line1=f"Fase {idx + 1}/{total_stages} | Step {step_val:,} ({pct_val}%)",
+                    line2=f"Esito: {final_esito} | Durata: {step_count} step",
                     height=34,
                 )
 

@@ -236,6 +236,7 @@ def _chunk_worker(remote: Any, parent_remote: Any, env_fns: list[Callable], obs_
                 buf_done[i] = done
                 if done:
                     info["terminal_observation"] = obs
+                    info["TimeLimit.truncated"] = bool(trunc and not term)
                     obs, _ = env.reset()
                     infos[i] = info
                 buf_obs[i] = obs
@@ -317,7 +318,7 @@ class ChunkedSubprocVecEnv(VecEnv):
             rem.send(("step", actions[idx]))
 
     def step_wait(self) -> tuple[np.ndarray, np.ndarray, np.ndarray, list[dict[str, Any]]]:
-        infos: list[dict[str, Any]] = [self._empty_info] * self.num_envs
+        infos: list[dict[str, Any]] = [{} for _ in range(self.num_envs)]
         for rem, idx in zip(self.remotes, self._chunks):
             o, r, d, inf = rem.recv()
             self._obs[idx] = o

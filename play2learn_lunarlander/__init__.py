@@ -42,6 +42,7 @@ from play2learn_lunarlander.favorites import (
     mostra_preferiti,
     elenca_preferiti,
     carica_preferito,
+    LoadedFavorite,
 )
 from play2learn_lunarlander.reporting import (
     genera_report_esperimento,
@@ -74,6 +75,7 @@ __all__ = [
     "mostra_preferiti",
     "elenca_preferiti",
     "carica_preferito",
+    "LoadedFavorite",
     "mostra_successi",
     "elenca_successi",
     "find_run_by_timestamp",

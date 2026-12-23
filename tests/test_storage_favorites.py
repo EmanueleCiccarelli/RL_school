@@ -57,6 +57,25 @@ class TestStorage(unittest.TestCase):
         self.assertEqual(data["eval_metrics"]["eval_success_rate"], 85.0)
         self.assertIn("dummy_reward", data["reward_source_code"])
 
+    def test_comprimi_runs_zip_inside_runs_dir_no_recursion(self):
+        import zipfile
+        from play2learn_core.storage import comprimi_runs
+
+        runs_dir = self.test_dir / "runs"
+        sample_run = runs_dir / "run_20261130_120000_test"
+        sample_run.mkdir(parents=True, exist_ok=True)
+        (sample_run / "run_metadata.json").write_text('{"ok": true}', encoding="utf-8")
+
+        out_zip = runs_dir / "inside_backup.zip"
+        res = comprimi_runs(runs_dir=runs_dir, nome_zip=str(out_zip), scarica_su_colab=False)
+        self.assertIsNotNone(res)
+        self.assertTrue(out_zip.exists())
+        self.assertTrue(zipfile.is_zipfile(out_zip))
+        with zipfile.ZipFile(out_zip, "r") as zf:
+            names = zf.namelist()
+            self.assertFalse(any(n.endswith("inside_backup.zip") for n in names))
+            self.assertTrue(any(n.endswith("run_metadata.json") for n in names))
+
 
 if __name__ == "__main__":
     unittest.main()

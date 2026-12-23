@@ -13,6 +13,7 @@ import datetime
 from pathlib import Path
 from typing import Any
 
+from play2learn_core.favorites import LoadedFavorite
 from play2learn_lunarlander.storage import (
     get_default_runs_dir,
     atomic_write_json,
@@ -71,7 +72,9 @@ def salva_nei_preferiti(
 
     # 1. Risoluzione della cartella sorgente della run
     source_dir: Path | None = None
-    if isinstance(run_or_result, dict):
+    if isinstance(run_or_result, LoadedFavorite):
+        source_dir = Path(run_or_result.dir_path)
+    elif isinstance(run_or_result, dict):
         if "checkpoint_dir" in run_or_result:
             source_dir = Path(run_or_result["checkpoint_dir"])
         elif "path" in run_or_result:
@@ -151,7 +154,7 @@ def salva_nei_preferiti(
     print(f"  🏆 Allunaggi Riusciti: {entry['success_rate']:.0f}% | Carburante Medio: {entry['mean_fuel']:.1f}")
     if note:
         print(f"  📝 Note: {note}")
-    print(f"  📁 Cartella: runs/favorites/{dest_dir.name}")
+    print(f"  📁 Cartella: {dest_dir}")
     print("=" * 70 + "\n")
 
     return entry
@@ -217,7 +220,7 @@ def salva_video_preferito(
     print(f"  🏷️  Nome: {entry['name']}")
     if note:
         print(f"  📝 Note: {note}")
-    print(f"  📁 Salvato in: runs/favorites/videos/{dest_video_name}")
+    print(f"  📁 Salvato in: {dest_video_path}")
     print("=" * 70 + "\n")
 
     return entry
@@ -306,7 +309,7 @@ def mostra_preferiti() -> None:
         print("=" * 80 + "\n")
 
 
-def carica_preferito(identifier: str | int = 0) -> tuple[PPO, dict[str, Any]]:
+def carica_preferito(identifier: str | int = 0) -> LoadedFavorite:
     """
     Ricarica il modello PPO e i relativi metadati da un elemento salvato nei Preferiti.
     Può essere specificato l'indice numerico (0 = il più recente) o il nome.
@@ -364,4 +367,4 @@ def carica_preferito(identifier: str | int = 0) -> tuple[PPO, dict[str, Any]]:
     model = PPO.load(str(model_path))
     meta_path = dest_dir / "run_metadata.json"
     meta = json.loads(meta_path.read_text(encoding="utf-8")) if meta_path.exists() else selected_entry
-    return model, meta
+    return LoadedFavorite(model=model, metadata=meta, dir_path=dest_dir, entry=selected_entry)

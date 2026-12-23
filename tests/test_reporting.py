@@ -68,6 +68,38 @@ def custom_reward(obs, action, is_success, is_crashed, is_timeout):
         finally:
             shutil.rmtree(tmp_dir, ignore_errors=True)
 
+    def test_report_zero_successes_and_mp4_timelapse_link(self):
+        import tempfile
+        import shutil
+        import json
+
+        tmp_dir = Path(tempfile.mkdtemp())
+        try:
+            meta = {
+                "mission": {"title": "Test Zero Successi"},
+                "reward_source_code": "def custom_reward(obs): return 0.0",
+                "eval_metrics": {
+                    "eval_success_rate": 0.0,
+                    "eval_successes": 0,
+                    "eval_crashes": 20,
+                    "mean_fuel": 12.0,
+                    "mean_fuel_success": 0.0,
+                    "mean_fuel_failure": 12.0,
+                },
+            }
+            (tmp_dir / "run_metadata.json").write_text(json.dumps(meta), encoding="utf-8")
+            (tmp_dir / "evoluzione_apprendimento.mp4").write_bytes(b"fake_mp4")
+
+            res = genera_report_esperimento(run_or_fav=tmp_dir, autore="Studente")
+            md_content = res["md_path"].read_text(encoding="utf-8")
+            html_content = res["html_path"].read_text(encoding="utf-8")
+            self.assertIn("N/A (0 successi)", md_content)
+            self.assertIn("N/A (0 successi)", html_content)
+            self.assertIn("evoluzione_apprendimento.mp4", md_content)
+            self.assertNotIn("evoluzione_apprendimento.gif", md_content)
+        finally:
+            shutil.rmtree(tmp_dir, ignore_errors=True)
+
 
 if __name__ == "__main__":
     unittest.main()

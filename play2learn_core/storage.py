@@ -9,6 +9,7 @@ import datetime
 import inspect
 import json
 import os
+import re
 import tempfile
 from pathlib import Path
 from typing import Any, Callable
@@ -63,13 +64,41 @@ def unique_dir(parent: Path, base_name: str) -> Path:
         counter += 1
 
 
+def _extract_run_sort_key(d: Path) -> tuple[str, float, str]:
+    """Chiave cronologica robusta basata su timestamp YYYYMMDD_HHMMSS, mtime e nome."""
+    ts_str = ""
+    m = re.search(r"(\d{8}_\d{6})", d.name)
+    if m:
+        ts_str = m.group(1)
+    else:
+        meta_path = d / "run_metadata.json"
+        if meta_path.exists():
+            try:
+                meta = json.loads(meta_path.read_text(encoding="utf-8"))
+                raw_ts = str(meta.get("timestamp", "") or "")
+                if raw_ts:
+                    try:
+                        ts_str = datetime.datetime.fromisoformat(raw_ts).strftime("%Y%m%d_%H%M%S")
+                    except ValueError:
+                        digits = re.sub(r"[^0-9]", "", raw_ts)
+                        if len(digits) >= 14:
+                            ts_str = f"{digits[:8]}_{digits[8:14]}"
+            except Exception:
+                pass
+    try:
+        mtime = d.stat().st_mtime
+    except OSError:
+        mtime = 0.0
+    return (ts_str, mtime, d.name)
+
+
 def find_run_by_timestamp(
     identifier: str,
     runs_dir: Path | str | None = None
 ) -> Path | None:
     """
     Risolve un identificatore di run (timestamp 'YYYYMMDD_HHMMSS', ISO, 'latest', 'previous')
-    nella directory corrispondente cercata in `runs_dir`.
+    nella directory corrispondente cercata in `runs_dir` (incluse 'successi/' e 'favorites/').
     """
     if runs_dir is None:
         runs_dir = Path("runs")
@@ -84,17 +113,23 @@ def find_run_by_timestamp(
     # Separa run standard da archivi (favorites, successi) per evitare che un salvataggio falsi 'latest'
     standard_dirs: list[Path] = []
     all_dirs: list[Path] = []
+    archive_names = ("favorites", "preferiti", "successi")
     for d in runs_dir.iterdir():
-        if d.is_dir() and (d / "run_metadata.json").exists():
+        if not d.is_dir():
+            continue
+        if d.name in archive_names:
+            for sub in d.iterdir():
+                if sub.is_dir() and (sub / "run_metadata.json").exists():
+                    all_dirs.append(sub)
+        elif (d / "run_metadata.json").exists():
+            standard_dirs.append(d)
             all_dirs.append(d)
-            if d.name not in ("favorites", "preferiti", "successi"):
-                standard_dirs.append(d)
 
     if not all_dirs:
         return None
 
-    standard_dirs.sort(key=lambda p: p.name, reverse=True)
-    all_dirs.sort(key=lambda p: p.name, reverse=True)
+    standard_dirs.sort(key=_extract_run_sort_key, reverse=True)
+    all_dirs.sort(key=_extract_run_sort_key, reverse=True)
 
     q_low = clean_id.lower()
     if q_low in ("latest", "ultima", "ultimo", "last", "recents", "recente"):
@@ -104,7 +139,7 @@ def find_run_by_timestamp(
         pool = standard_dirs if len(standard_dirs) >= 2 else all_dirs
         return pool[1] if len(pool) >= 2 else None
 
-    # Ricerca per match esatto o parziale del timestamp
+    # Ricerca per match esatto o parziale del timestamp / nome
     norm_query = clean_id.replace(":", "").replace("-", "").replace(" ", "_").lower()
     for p in all_dirs:
         norm_name = p.name.replace(":", "").replace("-", "").replace(" ", "_").lower()
@@ -124,13 +159,15 @@ def elenca_cronologia_run(runs_dir: Path | str | None = None) -> list[dict[str, 
     if not runs_dir.exists():
         return []
 
+    run_dirs = [
+        d for d in runs_dir.iterdir()
+        if d.is_dir() and d.name not in ("favorites", "preferiti", "successi") and (d / "run_metadata.json").exists()
+    ]
+    run_dirs.sort(key=_extract_run_sort_key, reverse=True)
+
     cronologia = []
-    for d in sorted(runs_dir.iterdir(), reverse=True):
-        if not d.is_dir() or d.name in ("favorites", "preferiti", "successi"):
-            continue
+    for d in run_dirs:
         meta_path = d / "run_metadata.json"
-        if not meta_path.exists():
-            continue
         try:
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
             raw_ts = meta.get("timestamp", d.name)
@@ -234,12 +271,15 @@ def comprimi_runs(
     zip_path = Path(nome_zip)
     if not zip_path.is_absolute():
         zip_path = Path.cwd() / zip_path
+    resolved_zip = zip_path.resolve()
 
     print(f"📦 Compressione della cartella '{r_dir}' in corso...")
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zipf:
         for root, _, files in os.walk(r_dir):
             for file in files:
                 file_p = Path(root) / file
+                if file_p.resolve() == resolved_zip or file_p.suffix == ".tmp":
+                    continue
                 arcname = file_p.relative_to(r_dir.parent)
                 zipf.write(file_p, arcname=str(arcname))
 

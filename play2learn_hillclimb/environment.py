@@ -6,6 +6,7 @@ Costruito direttamente sopra l'ambiente originale Farama Gymnasium `hill_racing_
 from __future__ import annotations
 
 import math
+import sys
 from typing import Any, Callable, Optional
 import numpy as np
 
@@ -39,6 +40,16 @@ def _wrap_angle(angle_rad: float) -> float:
     return (float(angle_rad) + math.pi) % (2.0 * math.pi) - math.pi
 
 
+def _validate_mission(mission: str) -> dict[str, Any]:
+    """Valida il nome missione e restituisce la relativa configurazione, o solleva ValueError."""
+    if mission not in MISSIONS:
+        valid_keys = ", ".join(MISSIONS.keys())
+        raise ValueError(
+            f"Missione sconosciuta '{mission}'. Missioni disponibili: {valid_keys}"
+        )
+    return MISSIONS[mission]
+
+
 def classify_hill_climb_outcome(
     obs: np.ndarray,
     original_reward: float,
@@ -52,8 +63,8 @@ def classify_hill_climb_outcome(
     Restituisce: (is_success, is_crashed, is_timeout, is_flipped).
 
     Regole:
-      - is_success: la vettura raggiunge o supera target_distance (default 800m).
-      - is_crashed: la testa del pilota tocca terra (agente morto).
+      - is_crashed: la testa del pilota tocca terra (agente morto) -> ha priorità su tutto.
+      - is_success: la vettura raggiunge o supera target_distance (default 800m) viva.
       - is_timeout: scadenza del tempo massimo o blocco in salita senza morte né successo.
       - is_flipped: inclinazione del telaio superiore a ~80° (angolo > 1.4 rad).
     """
@@ -66,11 +77,7 @@ def classify_hill_climb_outcome(
         angle_rad = 0.0
     is_flipped = bool(abs(angle_rad) > 1.4)
 
-    # 1. Traguardo di successo raggiunto (priorità massima anche su timeout)
-    if dist_x >= target_distance:
-        return True, False, False, is_flipped
-
-    # 2. Controllo morte fisica del pilota
+    # 1. Controllo morte fisica del pilota (priorità massima: uno schianto oltre 800m non è un successo!)
     is_dead = False
     if unwrapped is not None:
         ag = getattr(unwrapped, "agent", None)
@@ -84,6 +91,10 @@ def classify_hill_climb_outcome(
 
     if is_dead:
         return False, True, False, is_flipped
+
+    # 2. Traguardo di successo raggiunto (pilota vivo)
+    if dist_x >= target_distance:
+        return True, False, False, is_flipped
 
     # 3. Timeout / Blocco (step_stuck_counter scaduto o max_steps raggiunto)
     if truncated or terminated:
@@ -227,17 +238,45 @@ class HillClimbRewardWrapper(BaseRewardWrapper):
         self._max_distance_reached = float(obs_7d[0])
         return obs_7d, info
 
+    def get_episode_telemetry(
+        self,
+        is_success: bool,
+        is_crashed: bool,
+        is_timeout: bool,
+        is_flipped: bool,
+    ) -> dict[str, Any]:
+        """Restituisce il dizionario telemetrico completo accumulato durante l'episodio corrente."""
+        airtime_pct = (self._airtime_steps / max(1, self._total_steps)) * 100.0
+        return {
+            "distance": self._max_distance_reached,
+            "max_distance": self._max_distance_reached,
+            "max_speed": self._max_speed_reached,
+            "airtime_pct": airtime_pct,
+            "flips": self._flip_count,
+            "steps": self._total_steps,
+            "is_success": bool(is_success),
+            "is_crashed": bool(is_crashed),
+            "is_timeout": bool(is_timeout),
+            "is_flipped": bool(is_flipped),
+        }
+
     def step(self, action: Any):
         total_orig_reward = 0.0
         term = False
         trunc = False
         info: dict[str, Any] = {}
         raw_obs = None
+        uw = self.env.unwrapped
 
         for _ in range(self.frame_skip):
             raw_obs, orig_r, term, trunc, info = self.env.step(action)
             total_orig_reward += float(orig_r)
             if term or trunc:
+                break
+            ag = getattr(uw, "agent", None)
+            car = getattr(ag, "car", None) if ag is not None else None
+            is_dead = bool(getattr(ag, "dead", False)) or bool(getattr(car, "dead", False))
+            if (not is_dead) and car is not None and float(getattr(car, "pos_x", 0.0)) >= self.target_distance:
                 break
 
         obs_7d = self._extract_obs(raw_obs)
@@ -258,7 +297,7 @@ class HillClimbRewardWrapper(BaseRewardWrapper):
             original_reward=total_orig_reward,
             terminated=term,
             truncated=trunc,
-            unwrapped=self.env.unwrapped,
+            unwrapped=uw,
             target_distance=self.target_distance,
         )
 
@@ -274,24 +313,12 @@ class HillClimbRewardWrapper(BaseRewardWrapper):
             reward = total_orig_reward
 
         info["is_success"] = succ
+        info["is_crashed"] = crash
         info["is_timeout"] = tout
         info["score"] = self._max_distance_reached
 
         if term or trunc:
-            airtime_pct = (self._airtime_steps / max(1, self._total_steps)) * 100.0
-            telem = {
-                "distance": self._max_distance_reached,
-                "max_distance": self._max_distance_reached,
-                "max_speed": self._max_speed_reached,
-                "airtime_pct": airtime_pct,
-                "flips": self._flip_count,
-                "steps": self._total_steps,
-                "is_success": succ,
-                "is_crashed": crash,
-                "is_timeout": tout,
-                "is_flipped": flipped,
-            }
-            info["telemetry"] = telem
+            info["telemetry"] = self.get_episode_telemetry(succ, crash, tout, flipped)
 
         return obs_7d, reward, term, trunc, info
 
@@ -305,7 +332,7 @@ def _make_single_env(
     seed: Optional[int] = None,
 ) -> gym.Env:
     """Crea una singola istanza configurata di HillRacingEnv con Monitor e Wrapper."""
-    mission_cfg = MISSIONS.get(mission, MISSIONS["campagna_standard"])
+    mission_cfg = _validate_mission(mission)
     difficulty = float(mission_cfg.get("difficulty", -150.0))
     original_noise = bool(mission_cfg.get("original_noise", False))
 
@@ -334,6 +361,8 @@ def make_parallel_envs(
     target_distance: float = TARGET_DISTANCE_SUCCESS,
     frame_skip: int = 1,
     seed: int = 42,
+    use_reward_norm: bool = True,
+    prefer_subproc: Optional[bool] = None,
 ) -> VecEnv:
     """Crea un ambiente vettoriale parallelizzato per Stable-Baselines3 PPO."""
     def _thunk(rank: int):
@@ -349,13 +378,18 @@ def make_parallel_envs(
         return _init
 
     env_fns = [_thunk(i) for i in range(num_envs)]
-    if num_envs > 1:
+    # Su Windows/macOS SubprocVecEnv usa 'spawn' e può rieseguire script/notebook o fallire su pickling di reward_fn.
+    use_subproc = sys.platform.startswith("linux") if prefer_subproc is None else bool(prefer_subproc)
+    if num_envs > 1 and use_subproc:
         try:
             vec_env = SubprocVecEnv(env_fns)
         except Exception:
             vec_env = DummyVecEnv(env_fns)
     else:
         vec_env = DummyVecEnv(env_fns)
+
+    if not use_reward_norm:
+        return vec_env
 
     norm_env = VecNormalize(
         vec_env,

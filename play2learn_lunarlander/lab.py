@@ -166,16 +166,34 @@ class LabResult(dict):
             print(f"[play2learn] Nessun video trovato all'indice {indice}.")
 
     def mostra_evoluzione(self) -> None:
-        """Visualizza il timelapse GIF dell'evoluzione dell'agente nel corso del training."""
+        """Visualizza il timelapse (MP4 o GIF) dell'evoluzione dell'agente nel corso del training."""
         self.wait_artifacts()
-        p = self.get("gif_evoluzione_path") or (Path(self.get("checkpoint_dir", "")) / "evoluzione_apprendimento.gif")
-        if p and Path(p).exists():
+        ckpt = Path(self.get("checkpoint_dir", ""))
+        candidates = [
+            self.get("gif_evoluzione_path"),
+            ckpt / "evoluzione_apprendimento.mp4" if str(ckpt) else None,
+            ckpt / "evoluzione_apprendimento.gif" if str(ckpt) else None,
+        ]
+        p = next((Path(c) for c in candidates if c and Path(c).exists()), None)
+        if p is not None:
             try:
-                from IPython.display import Image, display
-                print("🎞️ Evoluzione dell'Agente durante il Training (Milestone nel tempo):")
-                display(Image(filename=str(p)))
+                if p.suffix.lower() == ".mp4":
+                    import base64
+                    from IPython.display import HTML, display
+                    b64 = base64.b64encode(p.read_bytes()).decode("ascii")
+                    print("🎞️ Evoluzione dell'Agente durante il Training (Milestone nel tempo):")
+                    display(HTML(
+                        f'<video width="460" controls autoplay loop muted playsinline '
+                        f'style="border-radius:8px; box-shadow:0 4px 10px rgba(0,0,0,0.18);">'
+                        f'<source src="data:video/mp4;base64,{b64}" type="video/mp4">'
+                        f'</video>'
+                    ))
+                else:
+                    from IPython.display import Image, display
+                    print("🎞️ Evoluzione dell'Agente durante il Training (Milestone nel tempo):")
+                    display(Image(filename=str(p)))
             except Exception:
-                print(f"GIF evoluzione salvata in: {p}")
+                print(f"Timelapse evoluzione salvato in: {p}")
         else:
             print("[play2learn] Nessun timelapse di evoluzione disponibile per questa run.")
 
@@ -226,11 +244,21 @@ def run_lab(
 
     _configure_cpu_threads()
 
-    # 1. Configurazione fisica della missione
-    mission_cfg = MISSIONS.get(mission, MISSIONS["luna_standard"])
+    # 1. Configurazione e validazione fisica della missione
+    if mission not in MISSIONS:
+        valid_keys = ", ".join(MISSIONS.keys())
+        raise ValueError(
+            f"Missione sconosciuta '{mission}'. Missioni disponibili: {valid_keys}"
+        )
+    mission_cfg = MISSIONS[mission]
     env_kwargs = dict(mission_cfg["env_kwargs"])
     if gravity is not None:
         env_kwargs["gravity"] = float(gravity)
+    if not (-12.0 < float(env_kwargs["gravity"]) < 0.0):
+        raise ValueError(
+            f"Gravità non valida ({env_kwargs['gravity']}): deve essere strettamente "
+            f"compresa tra -12.0 e 0.0 (es. -10.0)."
+        )
     if enable_wind is not None:
         env_kwargs["enable_wind"] = bool(enable_wind)
     if wind_power is not None:
@@ -281,7 +309,7 @@ def run_lab(
             f"  ⚡ AMBIENTI: {actual_n_envs} ({vec_backend}) | STEP TOTALI: {total_timesteps:,} | "
             f"RewardNorm: {'ON' if use_reward_norm else 'OFF'}"
         )
-        print(f"  📁 SALVATAGGIO RUN IN: play2learn_lunarlander/runs/{run_dir.name}")
+        print(f"  📁 SALVATAGGIO RUN IN: {run_dir}")
         print("=" * 76)
 
         # 4. Callback con checkpoint in RAM e progress bar leggera throttled
@@ -387,7 +415,7 @@ def run_lab(
                 seed=seed,
             )
             if gif_evoluzione_path and gif_evoluzione_path.exists():
-                print(f"🎬 Timelapse evoluzione salvato: runs/{run_dir.name}/{gif_evoluzione_path.name}")
+                print(f"🎬 Timelapse evoluzione salvato: {gif_evoluzione_path}")
         except Exception as e:
             print(f"[play2learn] Avviso generazione timelapse evoluzione: {e}")
 
@@ -402,6 +430,7 @@ def run_lab(
         reward_fn=reward_fn,
         eval_stats=eval_stats,
         diagnostics=diag_dict,
+        tag=nome_run or mission,
     )
 
     # 11. Stampa riassuntiva dei risultati
@@ -428,15 +457,33 @@ def run_lab(
         f"  • Custom Reward Media:         {eval_stats['mean_reward']:.1f} ± "
         f"{eval_stats['std_reward']:.1f}"
     )
-    print(f"  💾 Tutti i checkpoint e i video sono archiviati in: runs/{run_dir.name}")
+    print(f"  💾 Tutti i checkpoint e i video sono archiviati in: {run_dir}")
+    if mission == "eco_lander":
+        mean_fuel_ok = float(eval_stats.get("mean_fuel_success", 0.0))
+        eco_ok = succ_rate >= 80.0 and mean_fuel_ok > 0.0 and mean_fuel_ok < 60.0
+        stato_eco = "SUPERATA ✅" if eco_ok else "NON ANCORA RAGGIUNTA ⏳"
+        print(
+            f"  ⛽ Sfida Eco-Lander (< 60 un. sui voli riusciti, succ >= 80%): {stato_eco} "
+            f"(fuel ok: {mean_fuel_ok:.1f} un.)"
+        )
+    elif mission == "speedrun":
+        mean_len_val = float(eval_stats.get("mean_length", 0.0))
+        spd_ok = succ_rate >= 80.0 and mean_len_val < 160.0
+        stato_spd = "SUPERATA ✅" if spd_ok else "NON ANCORA RAGGIUNTA ⏳"
+        print(
+            f"  ⚡ Sfida Speedrun (< 160 step medi, succ >= 80%): {stato_spd} "
+            f"(durata media: {mean_len_val:.0f} step)"
+        )
     print("=" * 76 + "\n")
 
     # 12. GESTIONE OBIETTIVO RAGGIUNTO (SUCCESSO >= 80%): Archiviazione in 'runs/successi/'
     report_bundle = None
     if succ_rate >= 80.0:
+        from play2learn_lunarlander.storage import get_default_runs_dir
+        succ_root = get_default_runs_dir() / "successi"
         print("🎉 " + "=" * 72)
         print("  🏆 OBIETTIVO ALLUNAGGIO RAGGIUNTO! (Tasso di successo >= 80%)")
-        print("  Archiviazione automatica in 'runs/successi/' e generazione Scheda Tecnica...")
+        print(f"  Archiviazione automatica in '{succ_root}' e generazione Scheda Tecnica...")
         print("=" * 76)
 
         succ_info = archivia_esperimento_successo(
@@ -598,9 +645,12 @@ def dimostrazione_live(
 
             if reward_fn is not None and isinstance(info, dict):
                 is_succ = bool(info.get("is_success", False))
+                is_crash = bool(info.get("is_crashed", False))
+                is_tout = bool(info.get("is_timeout", False))
+                is_off = bool(info.get("is_off_target", False))
             else:
                 un = getattr(env, "unwrapped", env)
-                is_succ, _, _, _ = classify_lunar_lander_outcome(
+                is_succ, is_crash, is_tout, is_off = classify_lunar_lander_outcome(
                     obs=obs,
                     original_reward=last_rew,
                     terminated=last_term,
@@ -608,7 +658,16 @@ def dimostrazione_live(
                     unwrapped=un,
                 )
 
-            esito_str = "🎯 ALLUNAGGIO RIUSCITO CON SUCCESSO!" if is_succ else "💥 SCHIANTO / IMPATTO"
+            if is_succ:
+                esito_str = "🎯 ALLUNAGGIO RIUSCITO CON SUCCESSO!"
+            elif is_tout:
+                esito_str = "⏱️ TEMPO SCADUTO (TIMEOUT)"
+            elif is_off:
+                esito_str = "📍 ATTERRAGGIO FUORI PIAZZOLA"
+            elif is_crash:
+                esito_str = "💥 SCHIANTO / IMPATTO"
+            else:
+                esito_str = "💥 SCHIANTO / IMPATTO"
             print(f"\n  ESITO VOLO #{ep + 1}: {esito_str}")
             print(f"  Durata: {step} step ({step / 50:.1f} s) | Carburante totale speso: {tot_fuel:.1f} unità")
             print("-" * 65)

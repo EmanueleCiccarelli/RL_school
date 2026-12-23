@@ -11,55 +11,48 @@ except ImportError:
     PPO = Any  # type: ignore
     _SB3_AVAILABLE = False
 
-from play2learn_core.favorites import BaseFavoritesManager
-from play2learn_hillclimb.storage import BASE_RUNS_DIR
+from play2learn_core.favorites import BaseFavoritesManager, LoadedFavorite
+from play2learn_hillclimb.storage import BASE_RUNS_DIR, get_default_runs_dir
 
-FAVORITES_DIR = BASE_RUNS_DIR / "favorites"
-_mgr = BaseFavoritesManager(FAVORITES_DIR)
+_DEFAULT_FAVORITES_DIR = BASE_RUNS_DIR / "favorites"
+FAVORITES_DIR = _DEFAULT_FAVORITES_DIR
+_DEFAULT_MGR = BaseFavoritesManager(_DEFAULT_FAVORITES_DIR)
+_mgr = _DEFAULT_MGR
 
 
-class LoadedFavorite:
-    def __init__(self, model: Any, metadata: dict[str, Any], dir_path: Path, entry: dict[str, Any]):
-        self.model = model
-        self.metadata = metadata
-        self.dir_path = dir_path
-        self.entry = entry
-
-    def __iter__(self):
-        return iter((self.model, self.metadata))
-
-    def __getitem__(self, item: str) -> Any:
-        if item == "model":
-            return self.model
-        if item == "metadata":
-            return self.metadata
-        if item in self.metadata:
-            return self.metadata[item]
-        if item in self.entry:
-            return self.entry[item]
-        raise KeyError(item)
-
-    def get(self, item: str, default: Any = None) -> Any:
-        try:
-            return self[item]
-        except KeyError:
-            return default
+def _get_manager() -> BaseFavoritesManager:
+    if _mgr is not _DEFAULT_MGR:
+        return _mgr
+    if FAVORITES_DIR != _DEFAULT_FAVORITES_DIR:
+        return BaseFavoritesManager(FAVORITES_DIR)
+    return BaseFavoritesManager(get_default_runs_dir() / "favorites")
 
 
 def salva_nei_preferiti(
-    run_dir: Path | str,
-    nome: str,
+    run_dir: Path | str | dict[str, Any] | LoadedFavorite,
+    nome: Optional[str] = None,
     note: str = "",
     tag: str = "didattico",
+    nome_personalizzato: Optional[str] = None,
 ) -> dict[str, Any]:
-    return _mgr.salva_preferito(Path(run_dir), nome=nome, note=note, tag=tag)
+    if isinstance(run_dir, LoadedFavorite):
+        target_dir = Path(run_dir.dir_path)
+    elif isinstance(run_dir, dict):
+        resolved = run_dir.get("dir_path") or run_dir.get("run_dir") or run_dir.get("checkpoint_dir")
+        if resolved is None:
+            raise ValueError("[Play2Learn] Dizionario risultato privo di percorso 'run_dir'/'dir_path'.")
+        target_dir = Path(resolved)
+    else:
+        target_dir = Path(run_dir)
+    final_name = nome or nome_personalizzato or target_dir.name
+    return _get_manager().salva_preferito(target_dir, nome=final_name, note=note, tag=tag)
 
 
 salva_preferito = salva_nei_preferiti  # Alias consistente con Lunar Lander
 
 
 def mostra_preferiti() -> None:
-    entries = _mgr.read_index()
+    entries = _get_manager().read_index()
     if not entries:
         print("[play2learn] Nessun esperimento salvato nei preferiti.")
         return
@@ -79,7 +72,7 @@ def mostra_preferiti() -> None:
 
 def carica_preferito(identificatore: int | str) -> Optional[LoadedFavorite]:
     try:
-        loaded = _mgr.carica_preferito(identificatore)
+        loaded = _get_manager().carica_preferito(identificatore)
     except ValueError as exc:
         print(str(exc))
         return None

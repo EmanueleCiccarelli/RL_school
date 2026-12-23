@@ -508,6 +508,70 @@ class TestHillClimb(unittest.TestCase):
         finally:
             wrapped.close()
 
+    def test_regression_hillclimb_env_norm_and_dict_mission_report_and_avanzata(self):
+        """Verifica use_reward_norm=False, titolo missione nei report, PDF ricco e tipo='Avanzata'."""
+        import sys
+        from stable_baselines3.common.vec_env import DummyVecEnv
+        from play2learn_hillclimb.environment import make_parallel_envs
+        from play2learn_hillclimb.reporting import genera_report_da_timestamp
+
+        vec_no_norm = make_parallel_envs(num_envs=2, mission="campagna_standard", use_reward_norm=False)
+        try:
+            if not sys.platform.startswith("linux"):
+                self.assertIsInstance(vec_no_norm, DummyVecEnv)
+            self.assertEqual(vec_no_norm.num_envs, 2)
+        finally:
+            vec_no_norm.close()
+
+        with tempfile.TemporaryDirectory() as td:
+            base_runs = Path(td) / "runs"
+            run_dir = base_runs / "test_20261130_120000"
+            run_dir.mkdir(parents=True, exist_ok=True)
+            metadata = {
+                "timestamp": "2026-11-30 12:00:00",
+                "mission": {"key": "deserto_dune", "title": "Deserto delle Dune (Rumore Originale)"},
+                "total_timesteps": 20_000,
+                "reward_source_code": "def custom_reward(obs, action, s, c, t):\n    return float(obs[3] * 0.1)",
+                "eval_metrics": {
+                    "success_rate": 85.0,
+                    "crash_rate": 10.0,
+                    "timeout_rate": 5.0,
+                    "mean_distance": 760.0,
+                    "max_distance": 840.0,
+                    "mean_speed": 15.0,
+                    "mean_airtime_pct": 12.0,
+                },
+                "history": [
+                    {"seed": 42, "distance": 840.0, "max_speed": 15.0, "airtime_pct": 12.0, "reward": 120.0}
+                ],
+            }
+            save_run_metadata(run_dir, metadata)
+
+            rep = genera_report_da_timestamp(
+                timestamp="latest",
+                tipo="Avanzata",
+                autore="Studente Test",
+                note="Verifica report completo",
+                base_dir=base_runs,
+            )
+            md_txt = rep["md"].read_text(encoding="utf-8")
+            html_txt = rep["html"].read_text(encoding="utf-8")
+            self.assertIn("Deserto delle Dune", md_txt)
+            self.assertNotIn("{'key':", md_txt)
+            self.assertNotIn("{'key':", html_txt)
+            self.assertTrue(rep["pdf"].exists())
+            self.assertGreater(rep["pdf"].stat().st_size, 2000)
+
+            # Verifica salva_nei_preferiti con LabResult/dict
+            tmp_fav_dir = base_runs / "favorites"
+            tmp_mgr = BaseFavoritesManager(tmp_fav_dir)
+            with patch.object(hc_favorites, "FAVORITES_DIR", tmp_fav_dir), patch.object(
+                hc_favorites, "_mgr", tmp_mgr
+            ):
+                fav_entry = hc_favorites.salva_nei_preferiti({"dir_path": str(run_dir)}, nome_personalizzato="DictFav")
+                self.assertEqual(fav_entry["nome"], "DictFav")
+                self.assertEqual(fav_entry["mission"], "Deserto delle Dune (Rumore Originale)")
+
 
 if __name__ == "__main__":
     unittest.main()
