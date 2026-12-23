@@ -62,6 +62,45 @@ def build_reward_caller(reward_fn: Callable) -> Callable:
     return _safe_call
 
 
+def validate_reward_value(reward_val: Any) -> float:
+    """Converte e valida la reward dello studente con messaggi didattici chiari."""
+    if reward_val is None:
+        raise ValueError(
+            "La tua funzione 'custom_reward' ha restituito None. "
+            "Assicurati di terminare con 'return float(reward)'."
+        )
+
+    # Supporto sicuro per tensori PyTorch e array NumPy scalari
+    if hasattr(reward_val, "detach") and hasattr(reward_val, "numel"):
+        if reward_val.numel() != 1:
+            raise ValueError(
+                f"Hai restituito un tensore PyTorch di forma {tuple(reward_val.shape)}: "
+                "la reward deve essere un singolo numero scalare."
+            )
+        reward_val = reward_val.detach().cpu().item()
+    elif hasattr(reward_val, "shape") and hasattr(reward_val, "item"):
+        if getattr(reward_val, "size", 0) != 1:
+            raise ValueError(
+                f"Hai restituito un array NumPy di forma {reward_val.shape}: "
+                "la reward deve essere un singolo numero scalare."
+            )
+        reward_val = reward_val.item()
+
+    try:
+        val = float(reward_val)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            f"La funzione di reward ha restituito un tipo non numerico ({type(reward_val).__name__}): {reward_val}"
+        ) from exc
+
+    if not math.isfinite(val):
+        raise ValueError(
+            f"Valore non finito restituito: {val} (NaN o Inf). "
+            "Verifica eventuali divisioni per zero o logaritmi di numeri negativi."
+        )
+    return val
+
+
 class BaseRewardWrapper(gym.Wrapper):
     """
     Classe base per tutti i wrapper didattici Play2Learn.
@@ -77,41 +116,7 @@ class BaseRewardWrapper(gym.Wrapper):
 
     def validate_reward_value(self, reward_val: Any) -> float:
         """Converte e valida la reward dello studente con messaggi didattici chiari."""
-        if reward_val is None:
-            raise ValueError(
-                "La tua funzione 'custom_reward' ha restituito None. "
-                "Assicurati di terminare con 'return float(reward)'."
-            )
-
-        # Supporto sicuro per tensori PyTorch e array NumPy scalari
-        if hasattr(reward_val, "detach") and hasattr(reward_val, "numel"):
-            if reward_val.numel() != 1:
-                raise ValueError(
-                    f"Hai restituito un tensore PyTorch di forma {tuple(reward_val.shape)}: "
-                    "la reward deve essere un singolo numero scalare."
-                )
-            reward_val = reward_val.detach().cpu().item()
-        elif hasattr(reward_val, "shape") and hasattr(reward_val, "item"):
-            if getattr(reward_val, "size", 0) != 1:
-                raise ValueError(
-                    f"Hai restituito un array NumPy di forma {reward_val.shape}: "
-                    "la reward deve essere un singolo numero scalare."
-                )
-            reward_val = reward_val.item()
-
-        try:
-            val = float(reward_val)
-        except (TypeError, ValueError) as exc:
-            raise ValueError(
-                f"La funzione di reward ha restituito un tipo non numerico ({type(reward_val).__name__}): {reward_val}"
-            ) from exc
-
-        if not math.isfinite(val):
-            raise ValueError(
-                f"Valore non finito restituito: {val} (NaN o Inf). "
-                "Verifica eventuali divisioni per zero o logaritmi di numeri negativi."
-            )
-        return val
+        return validate_reward_value(reward_val)
 
     def call_student_reward(
         self,

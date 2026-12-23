@@ -26,10 +26,12 @@ except ImportError:
     VecNormalize = Any  # type: ignore
     _SB3_AVAILABLE = False
 
-from play2learn_core.base_env import BaseRewardWrapper, build_reward_caller
+from play2learn_core.base_env import BaseRewardWrapper, build_reward_caller, validate_reward_value
 from play2learn_carracing.cnn_reward import (
     _clear_precomputed_cnn_scores,
     _set_precomputed_cnn_scores,
+    make_cnn_reward_fn,
+    valida_reward_cnn,
     valuta_batch_con_cnn,
 )
 from play2learn_carracing.config import (
@@ -291,6 +293,7 @@ class CarRacingRewardWrapper(BaseRewardWrapper):
 
         if succ or crash:
             term = True
+            trunc = False
         elif stagnation_timeout and not term:
             trunc = True
 
@@ -425,21 +428,14 @@ class CarRacingVecRewardWrapper(VecEnvWrapper):
                 crash = bool(info.get("is_crashed", False))
                 tout = bool(info.get("is_timeout", False))
 
-                student_val = self._caller(obs_ro_list[i], act_i, succ, crash, tout)
-                if student_val is None:
-                    raise ValueError(
-                        "La tua funzione 'custom_reward' ha restituito None. "
-                        "Assicurati di terminare con 'return float(reward)'."
-                    )
-                if hasattr(student_val, "detach") and hasattr(student_val, "numel"):
-                    student_val = student_val.detach().cpu().item()
-                elif hasattr(student_val, "shape") and hasattr(student_val, "item"):
-                    student_val = student_val.item()
-                student_r = float(student_val)
-                if not math.isfinite(student_r):
-                    raise ValueError(
-                        f"Valore non finito restituito da 'custom_reward': {student_r} (NaN o Inf)."
-                    )
+                try:
+                    student_val = self._caller(obs_ro_list[i], act_i, succ, crash, tout)
+                    student_r = validate_reward_value(student_val)
+                except Exception as exc:
+                    raise RuntimeError(
+                        f"[Play2Learn Error] Errore nell'esecuzione della tua 'custom_reward': {exc}\n"
+                        "Controlla i calcoli matematici o la forma dell'output della CNN."
+                    ) from exc
 
                 base_r = float(info.get("tile_reward_scaled", 0.0)) + float(info.get("time_penalty_reward", 0.0))
                 info["student_reward"] = float(student_r)
@@ -502,6 +498,11 @@ def make_parallel_envs(
     `CarRacingVecRewardWrapper` con inferenza CNN batch su GPU/CPU.
     """
     _validate_mission(mission)
+
+    if reward_cnn is not None:
+        valida_reward_cnn(reward_cnn, crop_hud=crop_hud)
+        if reward_fn is None:
+            reward_fn = make_cnn_reward_fn(reward_cnn, crop_hud=crop_hud)
 
     n = max(1, int(num_envs))
     env_fns = [

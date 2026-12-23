@@ -142,6 +142,8 @@ class BaseFavoritesManager:
             "success_rate": succ_rate,
             "mean_reward": eval_metrics.get("mean_reward", 0.0),
             "max_distance": eval_metrics.get("max_distance", 0.0),
+            "max_progress": float(eval_metrics.get("max_progress", 0.0)),
+            "mean_progress": float(eval_metrics.get("mean_progress", 0.0)),
         }
 
         entries.append(fav_entry)

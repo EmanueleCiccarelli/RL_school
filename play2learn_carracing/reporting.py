@@ -26,9 +26,9 @@ import numpy as np
 
 from play2learn_core.base_env import build_reward_caller
 from play2learn_core.reporting import load_reward_fn_from_source, serialize_eval_metrics
-from play2learn_core.storage import _extract_run_sort_key, atomic_write_json
+from play2learn_core.storage import _extract_run_sort_key, atomic_write_json, atomic_write_text
 from play2learn_carracing.cnn_reward import resolve_device
-from play2learn_carracing.config import MISSIONS
+from play2learn_carracing.config import DEFAULT_FRAME_SKIP, MISSIONS
 from play2learn_carracing.diagnostics import diagnose_car_racing_behavior
 from play2learn_carracing.storage import (
     find_run_by_timestamp,
@@ -96,7 +96,8 @@ def _genera_pdf_carracing_fpdf2(
     except ImportError:
         return None
 
-    _, mission_title = _extract_mission_info(metadata)
+    mission_key, mission_title = _extract_mission_info(metadata)
+    target_pct = float(MISSIONS.get(mission_key, {}).get("lap_complete_percent", 0.80)) * 100.0
     metrics = metadata.get("eval_metrics", {})
     succ_rate = float(metrics.get("success_rate", metrics.get("eval_success_rate", 0.0)))
     crash_rate = float(metrics.get("crash_rate", 0.0))
@@ -110,6 +111,10 @@ def _genera_pdf_carracing_fpdf2(
 
     def _latin1(txt: str) -> str:
         return str(txt).encode("latin-1", "replace").decode("latin-1")
+
+    def _clean_diag(txt: str) -> str:
+        norm = txt.replace("•", "-").replace("═", "=").replace("─", "-")
+        return re.sub(r"[^\x20-\xFF\n]+", "", norm).strip()
 
     try:
         pdf = FPDF(orientation="P", unit="mm", format="A4")
@@ -126,7 +131,7 @@ def _genera_pdf_carracing_fpdf2(
         ts_str = str(metadata.get("timestamp", datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
         pdf.cell(0, 6, _latin1(f"{titolo}   |   Autore: {autore}   |   Data: {ts_str}"), ln=True, align="C")
         pdf.set_font("Helvetica", "I", 9)
-        pdf.cell(0, 5, _latin1(f"Circuito: {mission_title}   |   Timesteps: {int(metadata.get('total_timesteps', 0)):,}"), ln=True, align="C")
+        pdf.cell(0, 5, _latin1(f"Circuito: {mission_title}   |   Timesteps: {int(metadata.get('total_timesteps') or 0):,}"), ln=True, align="C")
         pdf.cell(0, 4.5, _latin1(_format_reward_config_line(metadata)), ln=True, align="C")
         pdf.ln(3.5)
 
@@ -139,7 +144,7 @@ def _genera_pdf_carracing_fpdf2(
             ["Percentuale di Successo", f"{succ_rate:.1f}%", ">= 80.0%", "OK" if succ_rate >= 80 else "IN CORSO"],
             ["Uscite di Pista / Crash", f"{crash_rate:.1f}%", "Minimizzare", "OTTIMO" if crash_rate <= 15 else "ATTENZIONE"],
             ["Stalli / Timeout", f"{tout_rate:.1f}%", "Minimizzare", "OTTIMO" if tout_rate <= 15 else "ATTENZIONE"],
-            ["Progresso Medio / Record", f"{mean_prog:.1f}% / {max_prog:.1f}%", "Giro completo", "OK" if mean_prog >= 80 else "IN CORSO"],
+            ["Progresso Medio / Record", f"{mean_prog:.1f}% / {max_prog:.1f}%", f">= {target_pct:.0f}%", "OK" if mean_prog >= target_pct else "IN CORSO"],
             ["Tempo su Asfalto", f"{on_track:.1f}%", ">= 85.0%", "OTTIMO" if on_track >= 85 else "NOMINALE"],
             ["Velocita Media di Punta", f"{mean_spd:.1f} u/s", "Dinamica", "NOMINALE"],
         ]
@@ -187,7 +192,7 @@ def _genera_pdf_carracing_fpdf2(
         pdf.set_font("Helvetica", "B", 11)
         pdf.set_text_color(21, 101, 192)
         pdf.cell(0, 7, "5. Diagnostica del Race Coach", ln=True)
-        clean_diag = re.sub(r"[^\x20-\xFF\n]+", "", diag_text).strip()
+        clean_diag = _clean_diag(diag_text)
         pdf.set_fill_color(241, 248, 233)
         pdf.set_font("Courier", "", 7.6)
         pdf.set_text_color(30, 30, 30)
@@ -217,7 +222,8 @@ def _genera_pdf_carracing_mpl(
     autore: str,
     note: str,
 ) -> None:
-    _, mission_title = _extract_mission_info(metadata)
+    mission_key, mission_title = _extract_mission_info(metadata)
+    target_pct = float(MISSIONS.get(mission_key, {}).get("lap_complete_percent", 0.80)) * 100.0
     metrics = metadata.get("eval_metrics", {})
     succ_rate = float(metrics.get("success_rate", metrics.get("eval_success_rate", 0.0)))
     crash_rate = float(metrics.get("crash_rate", 0.0))
@@ -237,7 +243,7 @@ def _genera_pdf_carracing_mpl(
         ts_str = str(metadata.get("timestamp", datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
         fig1.text(0.5, 0.932, f"{titolo}   |   Autore: {autore}   |   Data: {ts_str}",
                   ha="center", va="top", fontsize=9.8, color="#333333")
-        fig1.text(0.5, 0.912, f"Circuito: {mission_title}   |   Timesteps: {int(metadata.get('total_timesteps', 0)):,}",
+        fig1.text(0.5, 0.912, f"Circuito: {mission_title}   |   Timesteps: {int(metadata.get('total_timesteps') or 0):,}",
                   ha="center", va="top", fontsize=9.0, style="italic", color="#555555")
         fig1.text(0.5, 0.892, _format_reward_config_line(metadata),
                   ha="center", va="top", fontsize=8.0, color="#555555")
@@ -248,7 +254,7 @@ def _genera_pdf_carracing_mpl(
             ["Percentuale di Successo", f"{succ_rate:.1f}%", ">= 80.0%", "OK" if succ_rate >= 80 else "IN CORSO"],
             ["Uscite di Pista / Crash", f"{crash_rate:.1f}%", "Minimizzare", "OTTIMO" if crash_rate <= 15 else "ATTENZIONE"],
             ["Stalli / Timeout", f"{tout_rate:.1f}%", "Minimizzare", "OTTIMO" if tout_rate <= 15 else "ATTENZIONE"],
-            ["Progresso Medio / Record", f"{mean_prog:.1f}% / {max_prog:.1f}%", "Giro", "OK" if mean_prog >= 80 else "IN CORSO"],
+            ["Progresso Medio / Record", f"{mean_prog:.1f}% / {max_prog:.1f}%", f">= {target_pct:.0f}%", "OK" if mean_prog >= target_pct else "IN CORSO"],
             ["Tempo su Asfalto", f"{on_track:.1f}%", ">= 85.0%", "OTTIMO" if on_track >= 85 else "NOMINALE"],
             ["Velocità Media di Punta", f"{mean_spd:.1f} u/s", "Dinamica", "NOMINALE"],
         ]
@@ -277,15 +283,27 @@ def _genera_pdf_carracing_mpl(
         FigureCanvasAgg(fig2)
         fig2.text(0.5, 0.955, "CNN REWARD, CODICE SORGENTE E NOTE",
                   ha="center", va="top", fontsize=13, fontweight="bold", color="#0d47a1")
-        fig2.text(0.06, 0.90, f"CNN Reward:\n{cnn_summary}", fontsize=7.0, family="monospace", va="top",
-                  bbox=dict(boxstyle="round,pad=0.5", facecolor="#ede7f6", edgecolor="#9575cd"))
-        fig2.text(0.06, 0.65, code_src, fontsize=7.0, family="monospace", va="top",
-                  bbox=dict(boxstyle="round,pad=0.5", facecolor="#f8f9fa", edgecolor="#90caf9"))
-        clean_diag = re.sub(r"[^\x20-\xFF\n]+", "", diag_text).strip()
-        fig2.text(0.06, 0.35, clean_diag, fontsize=7.2, family="monospace", va="top",
-                  bbox=dict(boxstyle="round,pad=0.5", facecolor="#f1f8e9", edgecolor="#81c784"))
-        fig2.text(0.06, 0.14, note or "Nessuna annotazione inserita.", fontsize=8.5, va="top",
-                  bbox=dict(boxstyle="round,pad=0.5", facecolor="#fffde7", edgecolor="#fbc02d"))
+        cnn_lines = cnn_summary.splitlines()
+        max_cnn_lines = 22
+        if len(cnn_lines) > max_cnn_lines:
+            cnn_display = "\n".join(cnn_lines[:max_cnn_lines] + ["... (troncato per layout PDF)"])
+            n_cnn = max_cnn_lines + 1
+        else:
+            cnn_display = cnn_summary
+            n_cnn = len(cnn_lines)
+        code_y = max(0.45, min(0.84, 0.875 - n_cnn * 0.0135))
+        diag_y = max(0.20, code_y - max(10, min(24, len(code_src.splitlines()))) * 0.0115 - 0.04)
+        note_y = max(0.06, diag_y - 0.17)
+
+        fig2.text(0.06, 0.90, f"CNN Reward:\n{cnn_display}", fontsize=6.6, family="monospace", va="top",
+                  bbox=dict(boxstyle="round,pad=0.45", facecolor="#ede7f6", edgecolor="#9575cd"))
+        fig2.text(0.06, code_y, code_src, fontsize=6.6, family="monospace", va="top",
+                  bbox=dict(boxstyle="round,pad=0.45", facecolor="#f8f9fa", edgecolor="#90caf9"))
+        clean_diag = re.sub(r"[^\x20-\xFF\n]+", "", diag_text.replace("•", "-").replace("═", "=").replace("─", "-")).strip()
+        fig2.text(0.06, diag_y, clean_diag, fontsize=6.8, family="monospace", va="top",
+                  bbox=dict(boxstyle="round,pad=0.45", facecolor="#f1f8e9", edgecolor="#81c784"))
+        fig2.text(0.06, note_y, note or "Nessuna annotazione inserita.", fontsize=8.2, va="top",
+                  bbox=dict(boxstyle="round,pad=0.45", facecolor="#fffde7", edgecolor="#fbc02d"))
         pdf.savefig(fig2)
         fig2.clear()
 
@@ -305,12 +323,13 @@ def genera_report_esperimento(
 
     metrics = metadata.get("eval_metrics", {})
     history = metadata.get("history", metrics.get("history", []))
-    _, mission_title = _extract_mission_info(metadata)
+    mission_key, mission_title = _extract_mission_info(metadata)
+    target_pct = float(MISSIONS.get(mission_key, {}).get("lap_complete_percent", 0.80)) * 100.0
 
     telemetry_img = run_dir / "telemetria_esperimento.png"
     if history and _MPL_AVAILABLE and not telemetry_img.exists():
         try:
-            plot_carracing_telemetry(history, output_path=telemetry_img)
+            plot_carracing_telemetry(history, output_path=telemetry_img, target_progress=target_pct)
         except Exception as e:
             print(f"[play2learn] Errore plot telemetria: {e}")
 
@@ -326,7 +345,7 @@ def genera_report_esperimento(
 * **Data e Ora:** {metadata.get('timestamp', datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S'))}
 * **Autore:** {autore}
 * **Circuito:** {mission_title}
-* **Timesteps Addestramento:** {int(metadata.get('total_timesteps', 40_000)):,}
+* **Timesteps Addestramento:** {int(metadata.get('total_timesteps') or 0):,}
 * **Configurazione:** {_format_reward_config_line(metadata)}
 
 ---
@@ -362,7 +381,7 @@ def genera_report_esperimento(
 ## 💡 Note dello Studente
 {note if note else "Nessuna nota aggiuntiva."}
 """
-    md_path.write_text(md_content, encoding="utf-8")
+    atomic_write_text(md_path, md_content)
 
     plot_b64_tag = ""
     if telemetry_img.exists():
@@ -422,7 +441,7 @@ def genera_report_esperimento(
 </body>
 </html>
 """
-    html_path.write_text(html_content, encoding="utf-8")
+    atomic_write_text(html_path, html_content)
 
     pdf_path = run_dir / "scheda_esperimento.pdf"
     fast_pdf = _genera_pdf_carracing_fpdf2(
@@ -480,7 +499,10 @@ def genera_report_da_timestamp(
     eff_base_dir = Path(base_dir) if base_dir is not None else get_default_runs_dir()
     target_dir = find_run_by_timestamp(timestamp, eff_base_dir)
     if target_dir is None:
-        matches = list(eff_base_dir.glob(f"*{timestamp}*"))
+        matches = [
+            m for m in eff_base_dir.glob(f"*{timestamp}*")
+            if m.is_dir() and (m / "run_metadata.json").exists()
+        ]
         if not matches:
             print(f"❌ Nessuna run Car Racing trovata per: '{timestamp}'")
             mostra_cronologia(eff_base_dir)
@@ -531,6 +553,8 @@ def genera_report_da_timestamp(
 
                 tile_scale = float(meta.get("tile_reward_scale", 1.0))
                 time_pen = bool(meta.get("include_original_time_penalty", True))
+                run_frame_skip = int(meta.get("frame_skip", DEFAULT_FRAME_SKIP))
+                target_pct = float(MISSIONS.get(mission_key, {}).get("lap_complete_percent", 0.80)) * 100.0
                 base_seed = int(datetime.datetime.now().timestamp()) % 10000
                 eval_seeds = [base_seed + i * 17 for i in range(max(1, int(n_extra_episodes)))]
                 adv_stats = evaluate_and_record(
@@ -539,6 +563,7 @@ def genera_report_da_timestamp(
                     reward_fn=reward_fn,
                     output_dir=target_dir,
                     eval_seeds=eval_seeds,
+                    frame_skip=run_frame_skip,
                     max_video_successes=max_video_successes,
                     max_video_failures=max_video_failures,
                     tile_reward_scale=tile_scale,
@@ -547,7 +572,7 @@ def genera_report_da_timestamp(
                 history = adv_stats.get("history", [])
                 telemetry_img = target_dir / "telemetria_esperimento.png"
                 if history and _MPL_AVAILABLE:
-                    plot_carracing_telemetry(history, output_path=telemetry_img)
+                    plot_carracing_telemetry(history, output_path=telemetry_img, target_progress=target_pct)
 
                 clean_adv = serialize_eval_metrics(adv_stats)
                 meta["eval_metrics_avanzata"] = clean_adv
@@ -572,11 +597,19 @@ def genera_report_da_timestamp(
     )
 
     telemetry_img = target_dir / "telemetria_esperimento.png"
-    all_videos = sorted(target_dir.glob("*.mp4"), key=lambda p: p.stat().st_mtime, reverse=True)
+    timelapse_mp4 = target_dir / "evoluzione_apprendimento.mp4"
+    all_mp4s = sorted(target_dir.glob("*.mp4"), key=lambda p: p.stat().st_mtime, reverse=True)
+    episode_videos = [p for p in all_mp4s if p.name.startswith("episodio_")]
+    if not episode_videos:
+        episode_videos = [
+            p for p in all_mp4s
+            if p.name != "evoluzione_apprendimento.mp4" and not p.name.startswith("confronto_")
+        ]
     display_notebook_summary(
         plot_path=telemetry_img if telemetry_img.exists() else None,
-        videos=all_videos,
+        videos=episode_videos,
         max_videos=6 if is_avanzata else 3,
+        gif_path=timelapse_mp4 if timelapse_mp4.exists() else None,
     )
 
     return {
@@ -584,7 +617,7 @@ def genera_report_da_timestamp(
         "run_dir": target_dir,
         "meta": meta,
         "rep_files": rep_files,
-        "videos": all_videos,
+        "videos": episode_videos,
     }
 
 

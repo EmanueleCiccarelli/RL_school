@@ -224,14 +224,15 @@ def display_notebook_summary(
 
         # Se sono passati esplicitamente success_videos e failure_videos
         has_split = (success_videos is not None) or (failure_videos is not None)
-        succ_list = list(success_videos) if success_videos is not None else []
-        fail_list = list(failure_videos) if failure_videos is not None else []
+        succ_list = [Path(v) for v in success_videos] if success_videos is not None else []
+        fail_list = [Path(v) for v in failure_videos] if failure_videos is not None else []
 
         if not has_split and videos:
-            succ_list = [v for v in videos if "successo" in v.name.lower()]
-            fail_list = [v for v in videos if "fallimento" in v.name.lower() or "crash" in v.name.lower()]
+            norm_videos = [Path(v) for v in videos]
+            succ_list = [v for v in norm_videos if "successo" in v.name.lower()]
+            fail_list = [v for v in norm_videos if "fallimento" in v.name.lower() or "crash" in v.name.lower()]
             if not succ_list and not fail_list:
-                succ_list = list(videos)[:max_videos]
+                succ_list = norm_videos[:max_videos]
 
         sections: list[str] = []
 

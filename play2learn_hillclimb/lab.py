@@ -826,7 +826,10 @@ def confronta_run(
             else:
                 target_dir = find_run_by_timestamp(str(item), eff_runs_dir)
                 if target_dir is None:
-                    matches = list(eff_runs_dir.glob(f"*{item}*"))
+                    matches = [
+                        m for m in eff_runs_dir.glob(f"*{item}*")
+                        if m.is_dir() and (m / "run_metadata.json").exists()
+                    ]
                     if matches:
                         target_dir = matches[0]
                 if target_dir and target_dir.exists():

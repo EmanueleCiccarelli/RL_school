@@ -22,11 +22,22 @@ def serialize_eval_metrics(metrics: dict[str, Any]) -> dict[str, Any]:
     for k, v in metrics.items():
         if isinstance(v, Path):
             continue
-        if isinstance(v, (int, float, str, bool)):
+        if isinstance(v, (np.floating, np.integer, np.bool_)):
+            clean[k] = v.item()
+        elif isinstance(v, (int, float, str, bool)):
             clean[k] = v
         elif isinstance(v, list):
-            clean_list = [x for x in v if isinstance(x, (int, float, str, bool))]
-            if len(clean_list) == len(v):
+            clean_list = []
+            valid = True
+            for x in v:
+                if isinstance(x, (np.floating, np.integer, np.bool_)):
+                    clean_list.append(x.item())
+                elif isinstance(x, (int, float, str, bool)):
+                    clean_list.append(x)
+                else:
+                    valid = False
+                    break
+            if valid:
                 clean[k] = clean_list
         elif isinstance(v, dict):
             sub = serialize_eval_metrics(v)

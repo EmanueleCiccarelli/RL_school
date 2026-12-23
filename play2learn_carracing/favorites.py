@@ -15,6 +15,7 @@ except ImportError:
     _SB3_AVAILABLE = False
 
 from play2learn_core.favorites import BaseFavoritesManager, LoadedFavorite
+from play2learn_carracing.cnn_reward import resolve_device
 from play2learn_carracing.storage import BASE_RUNS_DIR, get_default_runs_dir
 
 _DEFAULT_FAVORITES_DIR = BASE_RUNS_DIR / "favorites"
@@ -85,11 +86,15 @@ def carica_preferito(identificatore: int | str) -> Optional[LoadedFavorite]:
     model_path = dir_path / "best_model.zip"
     if not model_path.exists():
         model_path = dir_path / "final_model.zip"
+    if not model_path.exists():
+        zips = [z for z in dir_path.glob("*.zip") if "reward_cnn" not in z.name]
+        if zips:
+            model_path = zips[0]
 
     model = None
     if model_path.exists() and _SB3_AVAILABLE:
         try:
-            model = PPO.load(str(model_path), device="cpu")
+            model = PPO.load(str(model_path), device=resolve_device("auto"))
         except Exception as exc:
             print(f"[play2learn] Avviso caricamento modello: {exc}")
 

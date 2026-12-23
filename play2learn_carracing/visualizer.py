@@ -104,6 +104,7 @@ def mostra_mappa_ambiente() -> None:
 def plot_carracing_telemetry(
     history: list[dict[str, Any]],
     output_path: Optional[Path] = None,
+    target_progress: float = 80.0,
 ) -> Optional[Path]:
     """Genera i grafici diagnostici 2x2 usando Figure/FigureCanvasAgg (zero leak pyplot)."""
     if not history or not _MPL_AVAILABLE:
@@ -122,7 +123,7 @@ def plot_carracing_telemetry(
 
     colors = ["#2e7d32" if bool(h.get("is_success", False)) else "#1565c0" for h in history]
     axes[0, 0].bar(episodes, progresses, color=colors)
-    axes[0, 0].axhline(80.0, color="red", linestyle="--", lw=1.4, label="Target base (80%)")
+    axes[0, 0].axhline(float(target_progress), color="red", linestyle="--", lw=1.4, label=f"Target ({float(target_progress):.0f}%)")
     axes[0, 0].set_title("Progresso Pista per Episodio (%)")
     axes[0, 0].set_ylim(0, 105)
     axes[0, 0].set_ylabel("Progresso (%)")
@@ -184,14 +185,15 @@ def display_notebook_summary(
             display(Image(filename=str(p_plot)))
 
         has_split = (success_videos is not None) or (failure_videos is not None)
-        succ_list = list(success_videos) if success_videos is not None else []
-        fail_list = list(failure_videos) if failure_videos is not None else []
+        succ_list = [Path(v) for v in success_videos] if success_videos is not None else []
+        fail_list = [Path(v) for v in failure_videos] if failure_videos is not None else []
 
         if not has_split and videos:
-            succ_list = [v for v in videos if "successo" in v.name.lower()]
-            fail_list = [v for v in videos if "fallimento" in v.name.lower() or "crash" in v.name.lower()]
+            norm_videos = [Path(v) for v in videos]
+            succ_list = [v for v in norm_videos if "successo" in v.name.lower()]
+            fail_list = [v for v in norm_videos if "fallimento" in v.name.lower() or "crash" in v.name.lower()]
             if not succ_list and not fail_list:
-                succ_list = list(videos)[:max_videos]
+                succ_list = norm_videos[:max_videos]
 
         sections: list[str] = []
 

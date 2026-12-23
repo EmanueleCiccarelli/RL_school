@@ -4,6 +4,7 @@ Modulo Agente RL per Play2Learn Car Racing (PPO + CnnPolicy leggera per CPU).
 
 from __future__ import annotations
 
+import math
 from typing import Any
 
 import gymnasium as gym
@@ -44,7 +45,11 @@ class CarRacingCnnExtractor(BaseFeaturesExtractor):
             nn.Flatten(),
         )
         with torch.no_grad():
-            sample = torch.zeros((1, n_input_channels, 48, 48), dtype=torch.float32)
+            n_h = int(observation_space.shape[1]) if len(observation_space.shape) >= 3 else 96
+            n_w = int(observation_space.shape[2]) if len(observation_space.shape) >= 3 else 96
+            sample = torch.zeros((1, n_input_channels, n_h, n_w), dtype=torch.float32)
+            if sample.shape[2] >= 96 and sample.shape[3] >= 96:
+                sample = F.avg_pool2d(sample, kernel_size=2)
             n_flatten = int(self.cnn(sample).shape[1])
 
         self.linear = nn.Sequential(
@@ -111,15 +116,22 @@ def create_ppo_agent(
     is_cuda = resolved_device.type == "cuda"
 
     if is_cuda:
+        base_rollout = 1024
         batch_size = 128
-        n_steps = max(128, 1024 // n_envs)
     else:
+        base_rollout = int(DEFAULT_PPO_PARAMS["n_steps"])
         batch_size = int(DEFAULT_PPO_PARAMS["batch_size"])
-        n_steps = max(128, int(DEFAULT_PPO_PARAMS["n_steps"]) // n_envs)
+
+    target_rollout = min(base_rollout, max(64, int(total_timesteps)))
+    batch_size = min(batch_size, max(16, target_rollout))
+
+    step_unit = batch_size // math.gcd(batch_size, n_envs)
+    raw_steps = max(step_unit, target_rollout // n_envs)
+    n_steps = max(step_unit, (raw_steps // step_unit) * step_unit)
 
     rollout_size = n_steps * n_envs
     if rollout_size < batch_size:
-        batch_size = max(16, rollout_size)
+        batch_size = rollout_size
 
     lr_schedule = create_linear_schedule(learning_rate, min_value=1e-5)
     policy_kwargs = {

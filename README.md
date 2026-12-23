@@ -6,7 +6,7 @@
 [![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
 [![Gymnasium](https://img.shields.io/badge/Gymnasium-Box2D-green.svg)](https://gymnasium.farama.org/environments/box2d/lunar_lander/)
 [![Stable Baselines3](https://img.shields.io/badge/Algorithm-PPO-orange.svg)](https://stable-baselines3.readthedocs.io/)
-[![Unit Tests](https://img.shields.io/badge/tests-59%20passed-brightgreen.svg)](https://github.com/EmanueleCiccarelli/RL_school)
+[![Unit Tests](https://img.shields.io/badge/tests-68%20passed-brightgreen.svg)](https://github.com/EmanueleCiccarelli/RL_school)
 
 Laboratorio didattico avanzato di **Reinforcement Learning** per studenti di scuola secondaria di secondo grado (quinta superiore) e corsi introduttivi universitari. L'obiettivo formativo è padroneggiare i principi dell'apprendimento per rinforzo attraverso il **Reward Shaping** su tre scenari di simulazione fisica Box2D:
 1. 🚀 **Lunar Lander (`LunarLander-v3`)**: pilotaggio e atterraggio morbido tra le bandierine della piazzola lunare.
@@ -53,7 +53,7 @@ RL_school/
 │
 ├── play2learn_hillclimb/                   # 🏎️ Pacchetto specializzato Hill Climb Racing
 │   ├── config.py                           # Missioni: Campagna, Deserto, Montagna, Colline, Autostrada
-│   ├── environment.py                      # HillClimbRewardWrapper & adattatore Box 8D
+│   ├── environment.py                      # HillClimbRewardWrapper & adattatore Box 7D
 │   ├── agent.py                            # HillClimbFeaturesExtractor & PPO
 │   ├── diagnostics.py                      # Flight Coach: distanza, velocità, assetto, ribaltamenti
 │   ├── visualizer.py                       # Mappa sensori e dashboard telemetrica colline
@@ -235,13 +235,13 @@ def custom_reward(obs, action, is_success, is_crashed, is_timeout):
 ### 2. Reward Shaping per Hill Climb Racing
 ```python
 def custom_reward(obs, action, is_success, is_crashed, is_timeout):
-    dist_x, quota_y, vx, vy, angle, ang_vel, rear_on, front_on = obs
+    dist_x, quota_y, angle, rear_wheel_speed, front_wheel_speed, rear_on, front_on = obs
     reward = 0.0
 
     # =========================================================================
     # FORMULA DI REWARD PER HILL CLIMB RACING
     # =========================================================================
-    # - Avanzamento: premiare la componente di velocità in avanti (vx > 0)
+    # - Avanzamento: premiare la velocità di rotazione in avanti (rear_wheel_speed > 0)
     # - Stabilità: penalizzare angoli di rollio accentuati per evitare il ribaltamento
     # - Trazione: incentivare il contatto costante con il terreno (rear_on / front_on)
     # - Condizioni terminali:

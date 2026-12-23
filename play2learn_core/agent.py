@@ -405,7 +405,7 @@ class BaseRewardTrackerCallback(BaseCallback):
         save_freq: int = 10_000,
         window_size: int = 50,
         milestone_callback: Callable[[int, Any], None] | None = None,
-        milestone_freq: int = 30_000,
+        milestone_freq: int | None = None,
         verbose: int = 0,
         metric_name: str = "fuel",
     ):
@@ -417,7 +417,12 @@ class BaseRewardTrackerCallback(BaseCallback):
         self.save_freq = save_freq
         self.window_size = window_size
         self.milestone_callback = milestone_callback
-        self.milestone_freq = max(1, int(milestone_freq if milestone_freq != 30_000 else max(10_000, total_timesteps // 5)))
+        resolved_milestone_freq = (
+            max(10_000, self.total_timesteps // 5)
+            if milestone_freq is None
+            else int(milestone_freq)
+        )
+        self.milestone_freq = max(1, resolved_milestone_freq)
         self.metric_name = metric_name
 
         self.episode_rewards: collections.deque[float] = collections.deque(maxlen=window_size)
@@ -460,6 +465,12 @@ class BaseRewardTrackerCallback(BaseCallback):
     def current_moving_success_rate(self) -> float:
         n = len(self.episode_successes)
         return (self._window_success_sum / n) * 100.0 if n > 0 else 0.0
+
+    def _extract_metric_from_info(self, info: dict[str, Any]) -> float:
+        telemetry = info.get("telemetry", {})
+        if isinstance(telemetry, dict) and self.metric_name in telemetry:
+            return float(telemetry.get(self.metric_name, 0.0))
+        return float(info.get(self.metric_name, 0.0))
 
     def _clone_policy_state(self) -> dict[str, torch.Tensor]:
         return {k: v.detach().cpu().clone() for k, v in self.model.policy.state_dict().items()}
@@ -509,12 +520,7 @@ class BaseRewardTrackerCallback(BaseCallback):
             else:
                 self.crashes += 1
 
-            telemetry = info.get("telemetry", {})
-            sec_val = float(
-                telemetry.get(self.metric_name, 0.0)
-                if isinstance(telemetry, dict)
-                else info.get(self.metric_name, 0.0)
-            )
+            sec_val = float(self._extract_metric_from_info(info))
             if len(self.episode_secondary) == self.window_size:
                 self._window_secondary_sum -= self.episode_secondary[0]
             self.episode_secondary.append(sec_val)
@@ -525,9 +531,10 @@ class BaseRewardTrackerCallback(BaseCallback):
                 rate = self.current_moving_success_rate
                 rew = self.current_moving_reward
                 sec = self.current_moving_secondary
+                sec_margin = 5.0 if self.metric_name == "progress" else 15.0
                 is_better = (
                     (rate > self.best_success_rate + 2.0)
-                    or (abs(rate - self.best_success_rate) <= 2.0 and sec > self.best_secondary + 15.0)
+                    or (abs(rate - self.best_success_rate) <= 2.0 and sec > self.best_secondary + sec_margin)
                     or (abs(rate - self.best_success_rate) <= 2.0 and rew > self.best_mean_reward + 10.0)
                 )
                 if is_better:

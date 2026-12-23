@@ -239,6 +239,17 @@ def descrivi_cnn(model: nn.Module) -> str:
     return f"{cls_name} ({n_params:,} parametri addestrabili)\n{model}"
 
 
+def _get_module_device(module: nn.Module) -> torch.device:
+    """Rileva in sicurezza il device di un nn.Module (parametri, buffer o fallback CPU)."""
+    first_param = next(module.parameters(), None)
+    if first_param is not None:
+        return first_param.device
+    first_buf = next(module.buffers(), None)
+    if first_buf is not None:
+        return first_buf.device
+    return torch.device("cpu")
+
+
 def valida_reward_cnn(cnn_model: nn.Module, crop_hud: bool = False) -> None:
     """Verifica che la CNN accetti (B, 3, 96, 96) e restituisca uno scalare finito per frame."""
     if not isinstance(cnn_model, nn.Module):
@@ -247,7 +258,7 @@ def valida_reward_cnn(cnn_model: nn.Module, crop_hud: bool = False) -> None:
         )
 
     was_training = cnn_model.training
-    device = next(cnn_model.parameters(), torch.zeros(1)).device
+    device = _get_module_device(cnn_model)
     cnn_model.eval()
     try:
         dummy = torch.zeros((2, 3, 96, 96), dtype=torch.float32, device=device)
@@ -281,7 +292,7 @@ def valuta_batch_con_cnn(
     un unico forward pass della CNN e una sola copia (B,) device->CPU.
     """
     was_training = cnn_model.training
-    device = next(cnn_model.parameters(), torch.zeros(1)).device
+    device = _get_module_device(cnn_model)
     cnn_model.eval()
     try:
         x = preprocess_frame(obs_batch, crop_hud=crop_hud, device=device)
@@ -321,7 +332,7 @@ def valuta_frame_con_cnn(
             return cached
 
     was_training = cnn_model.training
-    device = next(cnn_model.parameters(), torch.zeros(1)).device
+    device = _get_module_device(cnn_model)
     cnn_model.eval()
     try:
         x = preprocess_frame(obs, crop_hud=crop_hud, device=device)
@@ -360,12 +371,14 @@ def genera_dataset_visivo_pista(
         raise ValueError(f"Missione sconosciuta '{mission}'. Disponibili: {', '.join(MISSIONS.keys())}")
     m_cfg = MISSIONS[mission]
     use_dr = bool(m_cfg.get("domain_randomize", False)) if domain_randomize is None else bool(domain_randomize)
+    friction_scale = float(m_cfg.get("friction_scale", 1.0))
+    n_samples = max(1, int(n_samples))
 
     rng = np.random.default_rng(seed)
     frames: list[np.ndarray] = []
     targets: list[float] = []
 
-    pbar = _tqdm(total=int(n_samples), desc="🏎️ Raccolta frame pista", unit="frame") if (show_progress and _tqdm is not None) else None
+    pbar = _tqdm(total=n_samples, desc="🏎️ Raccolta frame pista", unit="frame") if (show_progress and _tqdm is not None) else None
 
     env = gym.make(
         ENV_ID,
@@ -379,6 +392,12 @@ def genera_dataset_visivo_pista(
         while len(frames) < n_samples:
             obs, _ = env.reset(seed=int(seed + ep * 31))
             uw = env.unwrapped
+            if abs(friction_scale - 1.0) >= 1e-6:
+                road = getattr(uw, "road", None)
+                if road:
+                    for tile in road:
+                        if hasattr(tile, "road_friction"):
+                            tile.road_friction = float(tile.road_friction) * friction_scale
             for _ in range(SKIP_ZOOM_STEPS):
                 obs, _, term, trunc, _ = env.step(0)
                 if term or trunc:
@@ -495,6 +514,13 @@ def allena_reward_cnn(
     else:
         X, y = dataset
 
+    X = np.asarray(X)
+    y = np.asarray(y, dtype=np.float32).reshape(-1)
+    if len(X) == 0 or len(X) != len(y):
+        raise ValueError(
+            f"Dataset non valido per allena_reward_cnn: X ha {len(X)} frame e y ha {len(y)} etichette."
+        )
+
     n = len(X)
     perm = rng.permutation(n)
     split = max(1, int(0.8 * n))
@@ -515,8 +541,10 @@ def allena_reward_cnn(
     y_va_t = torch.from_numpy(y[va_idx]).to(dtype=torch.float32, device=resolved_device).unsqueeze(1)
 
     n_tr = int(X_tr_t.shape[0])
+    n_va = int(X_va_t.shape[0])
     n_epochs = max(1, int(epochs))
     eff_bs = max(1, int(batch_size))
+    val_bs = max(64, eff_bs)
 
     ep_iter = range(n_epochs)
     pbar = (
@@ -532,6 +560,8 @@ def allena_reward_cnn(
         n_batches = 0
         for start in range(0, n_tr, eff_bs):
             b_idx = ep_perm[start : start + eff_bs]
+            if len(b_idx) == 1 and n_tr > 1:
+                continue
             xb = X_tr_t[b_idx]
             yb = y_tr_t[b_idx]
             optimizer.zero_grad(set_to_none=True)
@@ -549,18 +579,28 @@ def allena_reward_cnn(
 
         cnn_model.eval()
         with torch.inference_mode():
-            val_pred = cnn_model(X_va_t)
-            if val_pred.ndim == 1:
-                val_pred = val_pred.unsqueeze(1)
-            v_loss = float(criterion(val_pred, y_va_t).item())
+            val_loss_sum = 0.0
+            for v_start in range(0, n_va, val_bs):
+                vx = X_va_t[v_start : v_start + val_bs]
+                vy = y_va_t[v_start : v_start + val_bs]
+                val_pred = cnn_model(vx)
+                if val_pred.ndim == 1:
+                    val_pred = val_pred.unsqueeze(1)
+                val_loss_sum += float(criterion(val_pred, vy).item()) * len(vy)
+            v_loss = val_loss_sum / max(1, n_va)
             val_losses.append(v_loss)
 
         if show_progress and _tqdm is not None and hasattr(pbar, "set_postfix"):
             pbar.set_postfix(train_mse=f"{t_loss:.4f}", val_mse=f"{v_loss:.4f}", dev=str(resolved_device))
 
     cnn_model.eval()
+    val_preds: list[np.ndarray] = []
     with torch.inference_mode():
-        val_pred_np = cnn_model(X_va_t).detach().cpu().numpy().reshape(-1)
+        for v_start in range(0, n_va, val_bs):
+            vx = X_va_t[v_start : v_start + val_bs]
+            vp = cnn_model(vx).detach().cpu().numpy().reshape(-1)
+            val_preds.append(vp)
+    val_pred_np = np.concatenate(val_preds, axis=0) if val_preds else np.empty((0,), dtype=np.float32)
     y_va_np = y[va_idx].reshape(-1)
     err = val_pred_np - y_va_np
     val_mse = float(np.mean(err ** 2))
@@ -680,7 +720,7 @@ def visualizza_feature_maps(
 
     handle = first_conv.register_forward_hook(_hook)
     was_training = cnn_model.training
-    device = next(cnn_model.parameters(), torch.zeros(1)).device
+    device = _get_module_device(cnn_model)
     cnn_model.eval()
     try:
         x = preprocess_frame(frame, crop_hud=crop_hud, device=device)
@@ -694,7 +734,7 @@ def visualizza_feature_maps(
     if fmap is None or not _MPL_AVAILABLE:
         return None
 
-    n_ch = min(max_channels, int(fmap.shape[1]))
+    n_ch = max(1, min(int(max_channels), int(fmap.shape[1])))
     cols = min(5, 1 + n_ch)
     rows = int(math.ceil((1 + n_ch) / cols))
 
@@ -707,8 +747,16 @@ def visualizza_feature_maps(
         fontweight="bold",
     )
 
+    display_frame = frame.detach().cpu().numpy() if isinstance(frame, torch.Tensor) else np.asarray(frame)
+    if display_frame.ndim == 4:
+        display_frame = display_frame[0]
+    if display_frame.ndim == 3 and display_frame.shape[0] in (1, 3) and display_frame.shape[-1] not in (1, 3):
+        display_frame = np.transpose(display_frame, (1, 2, 0))
+    if np.issubdtype(display_frame.dtype, np.floating) and display_frame.size > 0 and float(np.max(display_frame)) > 1.5:
+        display_frame = np.clip(display_frame, 0.0, 255.0).astype(np.uint8)
+
     ax0 = fig.add_subplot(rows, cols, 1)
-    ax0.imshow(frame)
+    ax0.imshow(display_frame)
     ax0.set_title("Frame RGB Originale\n(96x96x3)", fontsize=9)
     ax0.axis("off")
 

@@ -53,7 +53,8 @@ def create_run_directory(prefix: str = "run_carracing", base_dir: Optional[Path 
         target_base = Path(base_dir)
     target_base.mkdir(parents=True, exist_ok=True)
     ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-    run_dir = unique_dir(target_base, f"{prefix}_{ts}")
+    clean_prefix = "".join(c if c.isalnum() or c in ("-", "_") else "_" for c in str(prefix)).strip("_") or "run_carracing"
+    run_dir = unique_dir(target_base, f"{clean_prefix}_{ts}")
     run_dir.mkdir(parents=True, exist_ok=True)
     return run_dir
 

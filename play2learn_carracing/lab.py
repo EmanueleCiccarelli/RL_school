@@ -33,7 +33,14 @@ from play2learn_core.evaluator import (
 )
 from play2learn_core.storage import atomic_write_json, atomic_write_text, unique_dir
 from play2learn_carracing.agent import CarRacingRewardTrackerCallback, create_ppo_agent
-from play2learn_carracing.cnn_reward import conta_parametri_cnn, descrivi_cnn, resolve_device, stato_hardware
+from play2learn_carracing.cnn_reward import (
+    conta_parametri_cnn,
+    descrivi_cnn,
+    make_cnn_reward_fn,
+    resolve_device,
+    stato_hardware,
+    valida_reward_cnn,
+)
 from play2learn_carracing.config import (
     DEFAULT_EVAL_EPISODES,
     DEFAULT_FRAME_SKIP,
@@ -203,7 +210,7 @@ def run_lab(
     use_reward_norm: bool = True,
     frame_skip: int = DEFAULT_FRAME_SKIP,
     eval_episodes: int = DEFAULT_EVAL_EPISODES,
-    max_eval_steps: int = 250,
+    max_eval_steps: Optional[int] = None,
     tile_reward_scale: float = 1.0,
     include_original_time_penalty: bool = True,
     crop_hud: Optional[bool] = None,
@@ -260,25 +267,27 @@ def run_lab(
     else:
         run_dir = create_run_directory(prefix=prefix)
 
-    # 1. Estrazione info CNN, spostamento su dispositivo ottimale e salvataggio pesi
+    # 1. Estrazione info CNN, validazione, spostamento su dispositivo ottimale e salvataggio pesi
     cnn_info: dict[str, Any] = {}
-    if reward_cnn is not None:
-        reward_cnn.to(resolved_device)
-        reward_cnn.eval()
-        cnn_info = {
-            "architecture": descrivi_cnn(reward_cnn),
-            "n_params": conta_parametri_cnn(reward_cnn),
-            "crop_hud": eff_crop_hud,
-            "device": str(resolved_device),
-        }
-        try:
-            torch.save(reward_cnn.state_dict(), str(run_dir / "reward_cnn_weights.pt"))
-        except Exception:
-            pass
     if cnn_calibration:
         for k in ("r2_score", "val_mse", "val_mae", "n_params", "crop_hud", "architecture", "epochs", "n_samples", "device"):
             if k in cnn_calibration:
                 cnn_info[k] = cnn_calibration[k]
+    if reward_cnn is not None:
+        reward_cnn.to(resolved_device)
+        reward_cnn.eval()
+        valida_reward_cnn(reward_cnn, crop_hud=eff_crop_hud)
+        if reward_fn is None:
+            reward_fn = make_cnn_reward_fn(reward_cnn, crop_hud=eff_crop_hud)
+            print("ℹ️ Nessuna custom_reward esplicita: creata automaticamente con make_cnn_reward_fn(reward_cnn).")
+        cnn_info["architecture"] = descrivi_cnn(reward_cnn)
+        cnn_info["n_params"] = conta_parametri_cnn(reward_cnn)
+        cnn_info["crop_hud"] = eff_crop_hud
+        cnn_info["device"] = str(resolved_device)
+        try:
+            torch.save(reward_cnn.state_dict(), str(run_dir / "reward_cnn_weights.pt"))
+        except Exception:
+            pass
 
     # 2. Ambiente vettoriale + agente PPO con CnnPolicy
     vec_env = make_parallel_envs(
@@ -317,8 +326,12 @@ def run_lab(
             callback=cb,
             progress_bar=False,
         )
+    except KeyboardInterrupt:
+        print("\n[play2learn] Addestramento interrotto manualmente dall'utente: salvo checkpoint e valutazione...")
     finally:
         vec_env.close()
+
+    completed_steps = max(1, int(getattr(model, "num_timesteps", total_timesteps)))
 
     # 4. Checkpoint finale e best
     final_model_path = run_dir / "final_model.zip"
@@ -373,11 +386,12 @@ def run_lab(
             print(f"[play2learn] Avviso generazione timelapse: {exc}")
 
     # 7. Grafico telemetria e metadati
+    target_pct = float(mission_cfg.get("lap_complete_percent", 0.80)) * 100.0
     telemetry_img = run_dir / "telemetria_esperimento.png"
     history = eval_metrics.get("history", [])
     if history:
         try:
-            plot_carracing_telemetry(history, output_path=telemetry_img)
+            plot_carracing_telemetry(history, output_path=telemetry_img, target_progress=target_pct)
         except Exception as exc:
             print(f"[play2learn] Avviso plot telemetria: {exc}")
 
@@ -400,7 +414,8 @@ def run_lab(
         "mission_name": mission,
         "nome_run": nome_run,
         "tag": nome_run,
-        "total_timesteps": total_timesteps,
+        "total_timesteps": completed_steps,
+        "target_timesteps": total_timesteps,
         "learning_rate": learning_rate,
         "seed": seed,
         "frame_skip": frame_skip,
@@ -549,7 +564,9 @@ def _esegui_valutazione_comparativa_carracing(
     video_seeds: Optional[list[int]] = None,
     output_dir: Optional[Path] = None,
     frame_skip: int = DEFAULT_FRAME_SKIP,
-    max_steps: int = 160,
+    frame_skip_a: Optional[int] = None,
+    frame_skip_b: Optional[int] = None,
+    max_steps: Optional[int] = None,
 ) -> dict[str, Any]:
     model_a = _load_carracing_model(run_dir_a)
     model_b = _load_carracing_model(run_dir_b)
@@ -558,6 +575,10 @@ def _esegui_valutazione_comparativa_carracing(
 
     m_a = mission_a if mission_a in MISSIONS else "circuito_standard"
     m_b = mission_b if mission_b in MISSIONS else "circuito_standard"
+    fs_a = max(1, int(frame_skip_a if frame_skip_a is not None else frame_skip))
+    fs_b = max(1, int(frame_skip_b if frame_skip_b is not None else frame_skip))
+    eff_max_steps_a = int(max_steps) if max_steps is not None else max(250, 1000 // fs_a)
+    eff_max_steps_b = int(max_steps) if max_steps is not None else max(250, 1000 // fs_b)
     seeds = [100 + i * 29 for i in range(max(1, int(n_episodes)))]
     v_seeds = video_seeds if video_seeds is not None else [42]
     out_root = Path(output_dir) if output_dir is not None else get_default_runs_dir()
@@ -566,21 +587,21 @@ def _esegui_valutazione_comparativa_carracing(
     pred_a = _make_predict_fn(model_a)
     pred_b = _make_predict_fn(model_b)
 
-    def _run_eval_ep(env: gym.Env, pred_fn: Callable, s: int) -> tuple[bool, float]:
+    def _run_eval_ep(env: gym.Env, pred_fn: Callable, s: int, ep_max_steps: int) -> tuple[bool, float]:
         obs, _ = env.reset(seed=s)
         steps = 0
         info: dict[str, Any] = {}
-        while steps < max_steps:
+        while steps < ep_max_steps:
             obs, _, term, trunc, info = env.step(pred_fn(obs, True))
             steps += 1
             if term or trunc:
                 break
         telem = info.get("telemetry", {})
         prog = float(telem.get("progress", info.get("track_progress", 0.0)))
-        return bool(telem.get("is_success", False)), prog
+        return bool(telem.get("is_success", info.get("is_success", False))), prog
 
-    env_a = _make_single_env(mission=m_a, render_mode=None, frame_skip=frame_skip)
-    env_b = env_a if m_a == m_b else _make_single_env(mission=m_b, render_mode=None, frame_skip=frame_skip)
+    env_a = _make_single_env(mission=m_a, render_mode=None, frame_skip=fs_a)
+    env_b = env_a if (m_a == m_b and fs_a == fs_b) else _make_single_env(mission=m_b, render_mode=None, frame_skip=fs_b)
 
     progs_a: list[float] = []
     progs_b: list[float] = []
@@ -588,8 +609,8 @@ def _esegui_valutazione_comparativa_carracing(
 
     try:
         for s in seeds:
-            ok_a, p_a = _run_eval_ep(env_a, pred_a, s)
-            ok_b, p_b = _run_eval_ep(env_b, pred_b, s)
+            ok_a, p_a = _run_eval_ep(env_a, pred_a, s, eff_max_steps_a)
+            ok_b, p_b = _run_eval_ep(env_b, pred_b, s, eff_max_steps_b)
             succ_a += int(ok_a)
             succ_b += int(ok_b)
             progs_a.append(p_a)
@@ -611,9 +632,9 @@ def _esegui_valutazione_comparativa_carracing(
 
     video_paths: list[Path] = []
     try:
-        def _record_frames(m_key: str, pred_fn: Callable, s: int) -> tuple[list[np.ndarray], bool, float]:
+        def _record_frames(m_key: str, pred_fn: Callable, s: int, fs: int, ep_max_steps: int) -> tuple[list[np.ndarray], bool, float]:
             frames: list[np.ndarray] = []
-            env_r = _make_single_env(mission=m_key, render_mode="rgb_array", frame_skip=frame_skip)
+            env_r = _make_single_env(mission=m_key, render_mode="rgb_array", frame_skip=fs)
             try:
                 with RENDER_LOCK:
                     obs, _ = env_r.reset(seed=s)
@@ -622,7 +643,7 @@ def _esegui_valutazione_comparativa_carracing(
                         frames.append(f0)
                     steps = 0
                     info: dict[str, Any] = {}
-                    while steps < max_steps:
+                    while steps < ep_max_steps:
                         obs, _, term, trunc, info = env_r.step(pred_fn(obs, True))
                         steps += 1
                         f = env_r.render()
@@ -632,14 +653,14 @@ def _esegui_valutazione_comparativa_carracing(
                             break
                 telem = info.get("telemetry", {})
                 prog = float(telem.get("progress", info.get("track_progress", 0.0)))
-                ok = bool(telem.get("is_success", False))
+                ok = bool(telem.get("is_success", info.get("is_success", False)))
                 return frames, ok, prog
             finally:
                 env_r.close()
 
         for vs in v_seeds:
-            frames_a, ok_va, p_va = _record_frames(m_a, pred_a, vs)
-            frames_b, ok_vb, p_vb = _record_frames(m_b, pred_b, vs)
+            frames_a, ok_va, p_va = _record_frames(m_a, pred_a, vs, fs_a, eff_max_steps_a)
+            frames_b, ok_vb, p_vb = _record_frames(m_b, pred_b, vs, fs_b, eff_max_steps_b)
             tag_a = f"{label_a[:16]} ({'OK' if ok_va else 'FAIL'} | {p_va:.0f}%)"
             tag_b = f"{label_b[:16]} ({'OK' if ok_vb else 'FAIL'} | {p_vb:.0f}%)"
             out_v = out_root / f"confronto_corsa_seed{vs}.mp4"
@@ -649,7 +670,7 @@ def _esegui_valutazione_comparativa_carracing(
                 label_a=tag_a,
                 label_b=tag_b,
                 output_path=out_v,
-                fps=max(1, 50 // max(1, frame_skip)),
+                fps=max(1, 50 // max(1, min(fs_a, fs_b))),
                 target_height=240,
             )
             if out_v.exists():
@@ -713,7 +734,10 @@ def confronta_run(
             else:
                 target_dir = find_run_by_timestamp(str(item), eff_runs_dir)
                 if target_dir is None:
-                    matches = list(eff_runs_dir.glob(f"*{item}*"))
+                    matches = [
+                        m for m in eff_runs_dir.glob(f"*{item}*")
+                        if m.is_dir() and (m / "run_metadata.json").exists()
+                    ]
                     if matches:
                         target_dir = matches[0]
                 if target_dir and target_dir.exists():
@@ -763,6 +787,8 @@ def confronta_run(
             label_b = str(r_b.get("nome_run") or r_b.get("tag") or dir_b.name)
             m_a = _resolve_mission_key(r_a)
             m_b = _resolve_mission_key(r_b)
+            fs_a = int(r_a.get("frame_skip", DEFAULT_FRAME_SKIP))
+            fs_b = int(r_b.get("frame_skip", DEFAULT_FRAME_SKIP))
             print(f"\n⚔️ Avvio sfida testa a testa Car Racing su {n_episodi_sfida} circuiti identici...")
             extended_results = _esegui_valutazione_comparativa_carracing(
                 run_dir_a=dir_a,
@@ -774,7 +800,15 @@ def confronta_run(
                 n_episodes=n_episodi_sfida,
                 video_seeds=video_seeds,
                 output_dir=save_img.parent,
+                frame_skip_a=fs_a,
+                frame_skip_b=fs_b,
             )
+            if extended_results:
+                print(
+                    f"🏁 Esito sfida: {label_a} {extended_results['wins_a']} - {extended_results['wins_b']} {label_b} "
+                    f"(pareggi: {extended_results['ties']}) | "
+                    f"Progresso medio: {extended_results['mean_prog_a']:.1f}% vs {extended_results['mean_prog_b']:.1f}%"
+                )
 
     try:
         from IPython.display import HTML, Image, display

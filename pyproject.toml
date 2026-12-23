@@ -64,7 +64,8 @@ where = ["."]
 include = ["play2learn_core*", "play2learn_lunarlander*", "play2learn_hillclimb*", "play2learn_carracing*", "hill_racing_env*"]
 
 [tool.setuptools.package-data]
-"hill_racing_env" = ["pictures/*.png"]
+"hill_racing_env" = ["envs/pictures/*.png", "pictures/*.png"]
+"play2learn_carracing" = ["assets/*.png"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

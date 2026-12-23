@@ -37,7 +37,7 @@ def evaluate_and_record(
     reward_fn: Optional[Callable] = None,
     output_dir: Optional[Path] = None,
     eval_seeds: list[int] = EVAL_SEEDS,
-    max_steps: int = 250,
+    max_steps: Optional[int] = None,
     frame_skip: int = DEFAULT_FRAME_SKIP,
     max_video_successes: int = 3,
     max_video_failures: int = 3,
@@ -46,6 +46,7 @@ def evaluate_and_record(
 ) -> dict[str, Any]:
     """Valuta il modello su seed deterministici registrando video MP4 H.264 in streaming."""
     mission_cfg = _validate_mission(mission)
+    eff_max_steps = int(max_steps) if max_steps is not None else max(250, 1000 // max(1, int(frame_skip)))
     if not eval_seeds:
         return {
             "success_rate": 0.0,
@@ -70,7 +71,11 @@ def evaluate_and_record(
         output_dir = Path(output_dir)
         output_dir.mkdir(parents=True, exist_ok=True)
 
-    def _env_factory(render_mode: Optional[str] = None, fskip: int = frame_skip) -> gym.Env:
+    def _env_factory(
+        render_mode: Optional[str] = None,
+        fskip: int = frame_skip,
+        use_reward_fn: bool = True,
+    ) -> gym.Env:
         raw = gym.make(
             ENV_ID,
             continuous=False,
@@ -80,7 +85,7 @@ def evaluate_and_record(
         )
         return CarRacingRewardWrapper(
             raw,
-            reward_fn=reward_fn,
+            reward_fn=(reward_fn if use_reward_fn else None),
             mission=mission,
             frame_skip=fskip,
             tile_reward_scale=tile_reward_scale,
@@ -112,7 +117,7 @@ def evaluate_and_record(
             actions: list[int] = []
             info: dict[str, Any] = {}
 
-            while step_count < max_steps:
+            while step_count < eff_max_steps:
                 act = int(predict_fn(obs, True))
                 actions.append(act)
                 obs, reward, term, trunc, info = eval_env.step(act)
@@ -180,7 +185,7 @@ def evaluate_and_record(
                 vid_path = output_dir / vid_filename
                 rec_env = None
                 try:
-                    rec_env = _env_factory(render_mode="rgb_array", fskip=frame_skip)
+                    rec_env = _env_factory(render_mode="rgb_array", fskip=frame_skip, use_reward_fn=False)
                     replay_actions_streaming_mp4(
                         render_env=rec_env,
                         seed=int(seed),

@@ -466,7 +466,10 @@ def genera_report_da_timestamp(
     eff_base_dir = Path(base_dir) if base_dir is not None else get_default_runs_dir()
     target_dir = find_run_by_timestamp(timestamp, eff_base_dir)
     if target_dir is None:
-        matches = list(eff_base_dir.glob(f"*{timestamp}*"))
+        matches = [
+            m for m in eff_base_dir.glob(f"*{timestamp}*")
+            if m.is_dir() and (m / "run_metadata.json").exists()
+        ]
         if not matches:
             print(f"❌ Nessuna run trovata corrispondente a: '{timestamp}'")
             mostra_cronologia(eff_base_dir)

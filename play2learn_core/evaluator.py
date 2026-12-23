@@ -126,17 +126,29 @@ def replay_actions_streaming_mp4(
         out_h = _make_even(int(out_w * h / w))
         buf = np.empty((out_h, out_w, 3), dtype=np.uint8)
 
-        writer = imageio.get_writer(
-            str(output_path),
-            fps=out_fps,
-            macro_block_size=1,
-            ffmpeg_params=[
-                "-preset", "ultrafast",
-                "-crf", str(crf),
-                "-pix_fmt", "yuv420p",
-                "-movflags", "+faststart",
-            ],
-        )
+        try:
+            writer = imageio.get_writer(
+                str(output_path),
+                fps=out_fps,
+                macro_block_size=1,
+                pixelformat="yuv420p",
+                ffmpeg_params=[
+                    "-preset", "ultrafast",
+                    "-crf", str(crf),
+                    "-movflags", "+faststart",
+                ],
+            )
+        except Exception:
+            writer = imageio.get_writer(
+                str(output_path),
+                fps=out_fps,
+                macro_block_size=1,
+                ffmpeg_params=[
+                    "-preset", "ultrafast",
+                    "-crf", str(crf),
+                    "-movflags", "+faststart",
+                ],
+            )
         try:
             writer.append_data(fast_resize_into(init_frame, buf))
             for idx, act in enumerate(actions, start=1):
@@ -166,17 +178,29 @@ def create_timelapse_mp4_streaming(
     """
     output_path.parent.mkdir(parents=True, exist_ok=True)
     frames_written = 0
-    writer = imageio.get_writer(
-        str(output_path),
-        fps=fps,
-        macro_block_size=1,
-        ffmpeg_params=[
-            "-preset", "ultrafast",
-            "-crf", str(crf),
-            "-pix_fmt", "yuv420p",
-            "-movflags", "+faststart",
-        ],
-    )
+    try:
+        writer = imageio.get_writer(
+            str(output_path),
+            fps=fps,
+            macro_block_size=1,
+            pixelformat="yuv420p",
+            ffmpeg_params=[
+                "-preset", "ultrafast",
+                "-crf", str(crf),
+                "-movflags", "+faststart",
+            ],
+        )
+    except Exception:
+        writer = imageio.get_writer(
+            str(output_path),
+            fps=fps,
+            macro_block_size=1,
+            ffmpeg_params=[
+                "-preset", "ultrafast",
+                "-crf", str(crf),
+                "-movflags", "+faststart",
+            ],
+        )
     try:
         for frame in frames_iter_fn():
             writer.append_data(frame)
@@ -208,7 +232,8 @@ def record_episode_streaming(
             str(video_path),
             fps=fps,
             macro_block_size=1,
-            ffmpeg_params=["-preset", "ultrafast", "-crf", "26", "-pix_fmt", "yuv420p"],
+            pixelformat="yuv420p",
+            ffmpeg_params=["-preset", "ultrafast", "-crf", "26"],
         )
     except Exception:
         writer = imageio.get_writer(str(video_path), fps=fps, macro_block_size=1)
@@ -284,19 +309,24 @@ def create_split_screen_comparison_mp4(
     if n_frames == 0:
         return output_path
 
+    eff_h = _make_even(target_height)
+    banner_cache: dict[tuple[str, int], np.ndarray] = {}
+
     def _prep_frame(f: np.ndarray, lbl: str) -> np.ndarray:
         h, w = f.shape[:2]
-        new_w = int(w * (target_height / h))
-        if new_w % 2 != 0:
-            new_w -= 1
-        buf = np.empty((target_height, new_w, 3), dtype=np.uint8)
+        new_w = _make_even(int(w * (eff_h / h)))
+        buf = np.empty((eff_h, new_w, 3), dtype=np.uint8)
         fast_resize_into(f, buf)
-        banner = render_banner_once(width=new_w, line1=lbl, line2="", height=24)
+        cache_key = (lbl, new_w)
+        banner = banner_cache.get(cache_key)
+        if banner is None:
+            banner = render_banner_once(width=new_w, line1=lbl, line2="", height=24)
+            banner_cache[cache_key] = banner
         buf[:24, :, :] = banner
         return buf
 
-    last_a = frames_a[-1] if frames_a else np.zeros((target_height, 300, 3), dtype=np.uint8)
-    last_b = frames_b[-1] if frames_b else np.zeros((target_height, 300, 3), dtype=np.uint8)
+    last_a = frames_a[-1] if frames_a else np.zeros((eff_h, 300, 3), dtype=np.uint8)
+    last_b = frames_b[-1] if frames_b else np.zeros((eff_h, 300, 3), dtype=np.uint8)
 
     prep_a = [_prep_frame(f, label_a) for f in frames_a]
     prep_b = [_prep_frame(f, label_b) for f in frames_b]
@@ -308,7 +338,8 @@ def create_split_screen_comparison_mp4(
             str(output_path),
             fps=fps,
             macro_block_size=1,
-            ffmpeg_params=["-preset", "ultrafast", "-crf", "28", "-pix_fmt", "yuv420p"],
+            pixelformat="yuv420p",
+            ffmpeg_params=["-preset", "ultrafast", "-crf", "28"],
         )
     except Exception:
         writer = imageio.get_writer(str(output_path), fps=fps, macro_block_size=1)

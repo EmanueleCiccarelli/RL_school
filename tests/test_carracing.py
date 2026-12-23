@@ -23,7 +23,7 @@ import play2learn_carracing
 from play2learn_core.favorites import LoadedFavorite
 from play2learn_carracing import favorites as cr_favorites
 from play2learn_carracing import reset as cr_reset
-from play2learn_carracing.agent import CarRacingCnnExtractor
+from play2learn_carracing.agent import CarRacingCnnExtractor, create_ppo_agent
 from play2learn_carracing.cnn_reward import (
     BaseRewardCNN,
     _clear_precomputed_cnn_scores,
@@ -48,7 +48,7 @@ from play2learn_carracing.environment import (
 from play2learn_carracing.evaluator import evaluate_and_record
 from play2learn_carracing.lab import confronta_run, run_lab
 from play2learn_carracing.reporting import genera_report_da_timestamp
-from play2learn_carracing.storage import comprimi_archivio, get_default_runs_dir
+from play2learn_carracing.storage import comprimi_archivio, create_run_directory, get_default_runs_dir
 
 
 class TestCarRacing(unittest.TestCase):
@@ -484,6 +484,223 @@ class TestCarRacing(unittest.TestCase):
                     for l in src.splitlines()
                 ]
                 ast.parse("\n".join(clean_lines), filename=f"{rel}:cell_{idx}")
+
+    # =========================================================================
+    # 5. REGRESSION TESTS POST-AUDIT
+    # =========================================================================
+
+    def test_create_ppo_agent_rollout_divisibility_and_small_timesteps(self):
+        from stable_baselines3.common.vec_env import DummyVecEnv
+
+        def _make_dummy_env():
+            class _TinyImgEnv(gym.Env):
+                def __init__(self):
+                    super().__init__()
+                    self.observation_space = gym.spaces.Box(0, 255, (96, 96, 3), dtype=np.uint8)
+                    self.action_space = gym.spaces.Discrete(5)
+
+                def reset(self, *, seed=None, options=None):
+                    return np.zeros((96, 96, 3), dtype=np.uint8), {}
+
+                def step(self, action):
+                    return np.zeros((96, 96, 3), dtype=np.uint8), 0.0, True, False, {}
+
+            return _TinyImgEnv()
+
+        devices = ["cpu"]
+        if torch.cuda.is_available():
+            devices.append("cuda")
+
+        for dev in devices:
+            for n_envs in (1, 2, 3, 4, 5):
+                venv = DummyVecEnv([_make_dummy_env for _ in range(n_envs)])
+                try:
+                    agent = create_ppo_agent(venv, total_timesteps=256, seed=42, device=dev)
+                    rollout_size = int(agent.n_steps) * int(agent.n_envs)
+                    self.assertEqual(
+                        rollout_size % int(agent.batch_size),
+                        0,
+                        f"Rollout non divisibile su device={dev}, n_envs={n_envs}: "
+                        f"{agent.n_steps}*{agent.n_envs}={rollout_size}, batch_size={agent.batch_size}",
+                    )
+                    self.assertGreaterEqual(int(agent.batch_size), 16)
+                finally:
+                    venv.close()
+
+    def test_vec_wrapper_didactic_validation_errors(self):
+        class _DummyVec:
+            def __init__(self):
+                self.num_envs = 1
+                self.observation_space = gym.spaces.Box(0, 255, (96, 96, 3), dtype=np.uint8)
+                self.action_space = gym.spaces.Discrete(5)
+                self.render_mode = None
+                self.metadata = {}
+
+            def reset(self):
+                return np.zeros((1, 96, 96, 3), dtype=np.uint8)
+
+            def step_async(self, actions):
+                pass
+
+            def step_wait(self):
+                return (
+                    np.zeros((1, 96, 96, 3), dtype=np.uint8),
+                    np.zeros((1,), dtype=np.float32),
+                    np.array([False]),
+                    [{"tile_reward_scaled": 0.0, "time_penalty_reward": 0.0}],
+                )
+
+            def close(self):
+                pass
+
+        for bad_fn in (
+            lambda obs, a: torch.tensor([1.0, 2.0]),
+            lambda obs, a: np.array([1.0, 2.0], dtype=np.float32),
+            lambda obs, a: None,
+            lambda obs, a: float("nan"),
+        ):
+            tw = CarRacingVecRewardWrapper(_DummyVec(), reward_fn=bad_fn, reward_cnn=None)
+            tw.step_async(np.array([3]))
+            with self.assertRaises(RuntimeError) as ctx:
+                tw.step_wait()
+            self.assertIn("[Play2Learn Error]", str(ctx.exception))
+
+    def test_allena_reward_cnn_batchnorm_remainder_one_and_2d_targets(self):
+        class BatchNormCNN(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.net = nn.Sequential(
+                    nn.Conv2d(3, 8, kernel_size=3, stride=2, padding=1),
+                    nn.BatchNorm2d(8),
+                    nn.ReLU(),
+                    nn.AdaptiveAvgPool2d((2, 2)),
+                    nn.Flatten(),
+                    nn.Linear(8 * 4, 1),
+                    nn.Tanh(),
+                )
+
+            def forward(self, x):
+                return self.net(x)
+
+        rng = np.random.default_rng(123)
+        X = rng.integers(0, 256, size=(12, 96, 96, 3), dtype=np.uint8)
+        # 12 * 0.8 = 9 training samples -> con batch_size=8 resta un batch finale da 1 elemento!
+        y_2d = rng.uniform(-1.0, 1.0, size=(12, 1)).astype(np.float32)
+
+        cnn = BatchNormCNN()
+        res = allena_reward_cnn(
+            cnn,
+            dataset=(X, y_2d),
+            epochs=2,
+            batch_size=8,
+            show_plot=False,
+            show_progress=False,
+            device="cpu",
+        )
+        self.assertEqual(len(res["train_losses"]), 2)
+        self.assertTrue(np.isfinite(res["val_mse"]))
+
+    def test_visualizza_feature_maps_tensor_and_chw_input(self):
+        cnn = BaseRewardCNN()
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            t_chw = torch.rand((3, 96, 96), dtype=torch.float32)
+            t_hwc = torch.rand((96, 96, 3), dtype=torch.float32)
+            p1 = visualizza_feature_maps(cnn, frame=t_chw, max_channels=4, save_path=td_p / "chw.png")
+            p2 = visualizza_feature_maps(cnn, frame=t_hwc, max_channels=4, save_path=td_p / "hwc.png")
+            self.assertTrue(p1 is not None and p1.exists())
+            self.assertTrue(p2 is not None and p2.exists())
+            self.assertEqual(len(plt.get_fignums()), 0)
+
+    def test_run_lab_auto_reward_fn_from_cnn_and_invalid_cnn_rejected(self):
+        class BadCNN(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.fc = nn.Linear(3, 5)
+
+            def forward(self, x):
+                return self.fc(x.mean(dim=(2, 3)))
+
+        with self.assertRaises(ValueError):
+            run_lab(reward_fn=None, reward_cnn=BadCNN(), total_timesteps=64, display_in_notebook=False)
+
+        cnn = BaseRewardCNN()
+        vec = make_parallel_envs(
+            num_envs=1,
+            mission="circuito_standard",
+            reward_fn=None,
+            reward_cnn=cnn,
+            crop_hud=True,
+            frame_skip=2,
+            seed=42,
+            use_reward_norm=False,
+            prefer_subproc=False,
+        )
+        try:
+            # VecMonitor wraps CarRacingVecRewardWrapper
+            self.assertIsInstance(vec.venv, CarRacingVecRewardWrapper)
+            vec.reset()
+            _, rews, _, infos = vec.step(np.array([3]))
+            self.assertEqual(rews.shape, (1,))
+            self.assertIn("student_reward", infos[0])
+        finally:
+            _clear_precomputed_cnn_scores()
+            vec.close()
+
+    def test_favorites_preserves_max_progress_and_sanitized_run_dir(self):
+        with tempfile.TemporaryDirectory() as td:
+            custom_runs = Path(td) / "runs"
+            with patch.dict(os.environ, {"PLAY2LEARN_CARRACING_RUNS_DIR": str(custom_runs)}):
+                rd = create_run_directory(prefix="Test 1: CNN / v2*")
+                self.assertTrue(rd.exists())
+                self.assertEqual(rd.parent, custom_runs.resolve())
+                (rd / "run_metadata.json").write_text(
+                    json.dumps({
+                        "timestamp": "2026-12-23 12:00:00",
+                        "mission": {"key": "circuito_standard", "title": "Circuito Asfalto Standard"},
+                        "eval_metrics": {"success_rate": 80.0, "mean_progress": 72.5, "max_progress": 91.2},
+                    }),
+                    encoding="utf-8",
+                )
+                entry = cr_favorites.salva_nei_preferiti(rd, nome="FavProg")
+                self.assertAlmostEqual(entry["max_progress"], 91.2, places=3)
+                self.assertAlmostEqual(entry["mean_progress"], 72.5, places=3)
+                loaded = cr_favorites.carica_preferito(entry["id"])
+                self.assertIsNotNone(loaded)
+                self.assertAlmostEqual(loaded.entry["max_progress"], 91.2, places=3)
+
+    def test_report_da_timestamp_ignores_non_run_files_and_separates_timelapse(self):
+        with tempfile.TemporaryDirectory() as td:
+            custom_runs = Path(td) / "runs"
+            custom_runs.mkdir(parents=True, exist_ok=True)
+            # File non-run con nome matching la query
+            (custom_runs / "foo_bar.png").write_bytes(b"not_a_run")
+            run_dir = custom_runs / "foo_run_20261223_120000"
+            run_dir.mkdir(parents=True, exist_ok=True)
+            (run_dir / "run_metadata.json").write_text(
+                json.dumps({
+                    "timestamp": "2026-12-23 12:00:00",
+                    "mission": {"key": "circuito_standard", "title": "Circuito Asfalto Standard"},
+                    "total_timesteps": 1000,
+                    "eval_metrics": {"success_rate": 50.0, "mean_progress": 40.0, "max_progress": 60.0},
+                }),
+                encoding="utf-8",
+            )
+            (run_dir / "evoluzione_apprendimento.mp4").write_bytes(b"fake_tl")
+            (run_dir / "episodio_01_fallimento_seed_42.mp4").write_bytes(b"fake_ep")
+            (run_dir / "confronto_corsa_seed42.mp4").write_bytes(b"fake_cmp")
+
+            captured_kwargs = {}
+
+            def _fake_display(**kw):
+                captured_kwargs.update(kw)
+
+            with patch("play2learn_carracing.reporting.display_notebook_summary", side_effect=_fake_display):
+                rep = genera_report_da_timestamp(timestamp="foo", tipo="Base", base_dir=custom_runs)
+            self.assertEqual(rep["run_dir"], run_dir)
+            self.assertEqual([p.name for p in rep["videos"]], ["episodio_01_fallimento_seed_42.mp4"])
+            self.assertEqual(captured_kwargs["gif_path"], run_dir / "evoluzione_apprendimento.mp4")
+            self.assertEqual([p.name for p in captured_kwargs["videos"]], ["episodio_01_fallimento_seed_42.mp4"])
 
 
 if __name__ == "__main__":

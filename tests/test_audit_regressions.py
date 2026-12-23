@@ -439,6 +439,47 @@ class TestAuditRegressions(unittest.TestCase):
         self.assertNotIn("obs[7]", txt)
         self.assertIn('timestamp_run = "latest"', txt)
 
+    def test_core_tracker_calls_extract_metric_and_preserves_30000_freq(self):
+        from play2learn_core.agent import BaseRewardTrackerCallback
+
+        class _CustomMetricCallback(BaseRewardTrackerCallback):
+            def _extract_metric_from_info(self, info):
+                return float(info.get("custom_progress", 0.0))
+
+        cb = _CustomMetricCallback(total_timesteps=50_000, show_progress=False, milestone_freq=30_000, window_size=5)
+        self.assertEqual(cb.milestone_freq, 30_000)
+
+        cb.locals = {
+            "infos": [
+                {"episode": {"r": 10.0, "l": 50}, "is_success": False, "custom_progress": 42.5},
+                {"episode": {"r": 20.0, "l": 60}, "is_success": True, "custom_progress": 87.5},
+            ]
+        }
+        cb._on_step()
+        self.assertAlmostEqual(cb.current_moving_secondary, 65.0, places=4)
+
+        cb_default = BaseRewardTrackerCallback(total_timesteps=100_000, show_progress=False)
+        self.assertEqual(cb_default.milestone_freq, 20_000)
+
+    def test_serialize_eval_metrics_numpy_scalars(self):
+        from play2learn_core.reporting import serialize_eval_metrics
+
+        raw = {
+            "f32": np.float32(1.5),
+            "i64": np.int64(7),
+            "b": np.bool_(True),
+            "lst": [np.float64(2.5), np.int32(3), "ok"],
+            "skip_path": Path("dummy/file.mp4"),
+            "nested": {"x": np.float32(9.0)},
+        }
+        clean = serialize_eval_metrics(raw)
+        self.assertIsInstance(clean["f32"], float)
+        self.assertIsInstance(clean["i64"], int)
+        self.assertIsInstance(clean["b"], bool)
+        self.assertEqual(clean["lst"], [2.5, 3, "ok"])
+        self.assertNotIn("skip_path", clean)
+        self.assertEqual(clean["nested"], {"x": 9.0})
+
 
 if __name__ == "__main__":
     unittest.main()
