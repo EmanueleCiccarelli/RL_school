@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "play2learn"
 version = "2.1.0"
-description = "Laboratorio didattico di Reinforcement Learning per studenti: Lunar Lander (Gymnasium LunarLander-v3) & Hill Climb Racing (HillClimbRacing-v0) con PPO"
+description = "Laboratorio didattico di Reinforcement Learning per studenti: Lunar Lander (LunarLander-v3), Hill Climb Racing (HillRacing-v0) & Car Racing con CNN Reward (CarRacing-v3)"
 readme = "README.md"
 requires-python = ">=3.9"
 license = { text = "MIT" }
@@ -17,6 +17,8 @@ keywords = [
     "education",
     "lunar-lander",
     "hill-climb-racing",
+    "car-racing",
+    "cnn",
     "ppo",
     "gymnasium",
     "stable-baselines3",
@@ -59,7 +61,7 @@ Repository = "https://github.com/EmanueleCiccarelli/RL_school.git"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["play2learn_core*", "play2learn_lunarlander*", "play2learn_hillclimb*", "hill_racing_env*"]
+include = ["play2learn_core*", "play2learn_lunarlander*", "play2learn_hillclimb*", "play2learn_carracing*", "hill_racing_env*"]
 
 [tool.setuptools.package-data]
 "hill_racing_env" = ["pictures/*.png"]

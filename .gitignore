@@ -37,6 +37,14 @@ play2learn_hillclimb/runs/*
 play2learn_hillclimb/runs/favorites/*
 !play2learn_hillclimb/runs/favorites/index.json
 
+play2learn_carracing/runs/*
+!play2learn_carracing/runs/favorites/
+play2learn_carracing/runs/favorites/*
+!play2learn_carracing/runs/favorites/index.json
+!play2learn_carracing/runs/successi/
+play2learn_carracing/runs/successi/*
+!play2learn_carracing/runs/successi/index.json
+
 # Cartelle runs legacy e file compressi generati
 /runs/
 /runs_hillclimb/
